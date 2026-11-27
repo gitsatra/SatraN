@@ -78,7 +78,38 @@ public class SatraShell : Grid
 
         SatraCore.I.Changed += () => Dispatcher.UIThread.Post(OnCoreChanged);
         SatraCore.I.Toast += m => Dispatcher.UIThread.Post(() => Toast(m));
+        WireInteractions();
         OnCoreChanged();
+    }
+
+    /// <summary>
+    /// v2rayN's view models talk to the UI through ReactiveUI interactions that the stock Views register.
+    /// The Satra UI replaces those views, so without handlers every HandleSafe() threw
+    /// "Failed to find a registration for an Interaction" and aborted the rest of the calling method —
+    /// e.g. ChangeSystemProxyAsync never reached SaveConfig after applying the system proxy.
+    /// </summary>
+    private void WireInteractions()
+    {
+        if (SatraCore.I is not { } core || core.Main is not { } main) return;
+        var profiles = main.ProfilesViewModel;
+        var status = main.StatusBarViewModel;
+
+        main.ReadTextFromClipboardInteraction.RegisterHandler(async ctx =>
+        {
+            ctx.SetOutput(await AvaUtils.GetClipboardData(Window));
+        });
+        if (profiles == null) return;
+
+        profiles.SetClipboardDataInteraction.RegisterHandler(async ctx =>
+        {
+            await AvaUtils.SetClipboardData(Window, ctx.Input ?? "");
+            ctx.SetOutput(ReactiveUI.Primitives.RxVoid.Default);
+        });
+        // Pure "redraw these controls" hooks: the Satra pages rebuild themselves from SatraCore.Changed.
+        profiles.DispatcherRefreshServersBizInteraction.RegisterHandler(ctx => ctx.SetOutput(ReactiveUI.Primitives.RxVoid.Default));
+        profiles.AdjustMainLvColWidthInteraction.RegisterHandler(ctx => ctx.SetOutput(ReactiveUI.Primitives.RxVoid.Default));
+        profiles.ProfilesFocusInteraction.RegisterHandler(ctx => ctx.SetOutput(ReactiveUI.Primitives.RxVoid.Default));
+        status?.DispatcherRefreshIconInteraction.RegisterHandler(ctx => ctx.SetOutput(ReactiveUI.Primitives.RxVoid.Default));
     }
 
     private static readonly List<Border> Logos = [];

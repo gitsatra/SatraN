@@ -19,7 +19,18 @@ public static class TunHelper
     public const string SocketPath = "/run/satran/helper.sock";
     public const string PipeName = "satran-helper";
     public const string AllowFile = "/etc/satran/helper.allow";
-    public static readonly string[] CheckUrls = ["http://cp.cloudflare.com/generate_204", "http://www.gstatic.com/generate_204"];
+    /// <summary>
+    /// Connectivity probes, IP literals first: the tunnel must be proven by traffic that needs no DNS.
+    /// On networks where the TUN's own resolver (DoH through the proxy) is slow or blocked, the former
+    /// domain-only probes failed and every TUN start rolled back ("no connectivity within 10 s").
+    /// </summary>
+    public static readonly string[] CheckUrls =
+    [
+        "http://1.1.1.1/",                  // IPv4 literal: no DNS involved
+        "http://104.16.132.229/",           // Cloudflare anycast IPv4 literal
+        "http://cp.cloudflare.com/generate_204",
+        "http://www.gstatic.com/generate_204",
+    ];
     public static readonly string[] PrivateRanges = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fe80::/10", "fd00::/8"];
 
     // ---------------- validation (pure, unit-testable) ----------------
@@ -202,16 +213,37 @@ public static class TunHelper
         try { s.Dispose(); } catch { }
     }
 
-    /// <summary>Connectivity check used for auto-rollback: any generate_204 answering 204 within the deadline.</summary>
+    /// <summary>
+    /// Connectivity check used for auto-rollback: any HTTP answer at all means the tunnel carries traffic.
+    /// Only IPv4 is probed (an IPv6-only failure must not tear down a working tunnel) and any status below
+    /// 500 counts, because an IP literal answers with 301/400 instead of 204.
+    /// </summary>
     public static async Task<bool> ConnectivityOkAsync(TimeSpan deadline)
     {
-        using var h = new HttpClient(new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(4) }) { Timeout = TimeSpan.FromSeconds(4) };
+        using var h = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            ConnectTimeout = TimeSpan.FromSeconds(3),
+            ConnectCallback = async (ctx, ct) =>
+            {
+                // IPv4 only: the exit often has no IPv6, and HttpClient would otherwise prefer the AAAA answer.
+                var addrs = await System.Net.Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, System.Net.Sockets.AddressFamily.InterNetwork, ct);
+                var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await s.ConnectAsync(new System.Net.IPEndPoint(addrs[0], ctx.DnsEndPoint.Port), ct);
+                    return new System.Net.Sockets.NetworkStream(s, ownsSocket: true);
+                }
+                catch { s.Dispose(); throw; }
+            },
+        })
+        { Timeout = TimeSpan.FromSeconds(3) };
         var end = DateTime.UtcNow + deadline;
         while (DateTime.UtcNow < end)
         {
             foreach (var u in CheckUrls)
             {
-                try { using var r = await h.GetAsync(u); if ((int)r.StatusCode == 204) return true; } catch { }
+                try { using var r = await h.GetAsync(u); if ((int)r.StatusCode < 500) return true; } catch { }
                 if (DateTime.UtcNow >= end) break;
             }
             await Task.Delay(500);
@@ -358,11 +390,11 @@ public static class TunHelper
             };
             await Task.Delay(1200);
             if (p.HasExited) { var tail = Tail(); await StopCoreLocked(); return (false, "core exited: " + tail); }
-            if (!await ConnectivityOkAsync(TimeSpan.FromSeconds(10)))
+            if (!await ConnectivityOkAsync(ServiceLib.Manager.CoreManager.TunProbeBudget))
             {
                 var tail = Tail();
                 await StopCoreLocked();
-                return (false, "rollback: no connectivity within 10 s (" + tail + ")");
+                return (false, "rollback: no connectivity within " + (int)ServiceLib.Manager.CoreManager.TunProbeBudget.TotalSeconds + " s (" + tail + ")");
             }
             return (true, null);
         }

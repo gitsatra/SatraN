@@ -278,8 +278,8 @@ public class CoreManager
                     return;
                 }
                 _processPreService = proc;
-                // Satra: auto-rollback on the fallback path too: no connectivity within ~10 s -> tear TUN down.
-                if (preContext.IsTunEnabled && !await ServiceLib.Satra.TunHelper.ConnectivityOkAsync(TimeSpan.FromSeconds(10)))
+                // Satra: auto-rollback on the fallback path too: no connectivity within ~20 s -> tear TUN down.
+                if (preContext.IsTunEnabled && !await ServiceLib.Satra.TunHelper.ConnectivityOkAsync(TunProbeBudget))
                 {
                     await _processPreService.StopAsync();
                     _processPreService.Dispose();
@@ -293,6 +293,12 @@ public class CoreManager
 
     /// <summary>Satra: raised when TUN could not be brought up (helper rejected/rolled back); the UI disconnects.</summary>
     public static Action<string>? TunFailed { get; set; }
+
+    /// <summary>
+    /// How long a TUN start may take before it is rolled back. A cold exit + DoH warm-up can take well
+    /// over 10 s on restricted networks; the old 10 s budget made whole-device mode fail most of the time.
+    /// </summary>
+    public static readonly TimeSpan TunProbeBudget = TimeSpan.FromSeconds(20);
 
     private async Task UpdateFunc(bool notify, string msg)
     {

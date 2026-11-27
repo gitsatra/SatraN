@@ -281,13 +281,14 @@ public class SatraCore : ReactiveObject
             }
             // Wait until the chosen mode is actually engaged (core reload is async)
             var engaged = false;
-            var waitMs = SatraState.I.Mode == "tun" ? 80 : 25; // TUN start + DNS can take longer
+            // TUN: the helper's connectivity probe alone may take 20 s, so the window must outlast it.
+            var waitMs = SatraState.I.Mode == "tun" ? 130 : 25;
             for (var i = 0; i < waitMs; i++)
             {
                 await Task.Delay(200);
                 if (gen != _connGen) return; // user pressed Off meanwhile: never reload/re-enable behind their back
                 // TUN start (helper + connectivity check) takes seconds; an early second reload would restart it mid-way
-                if (i == (SatraState.I.Mode == "tun" ? 50 : 4) && !CoreManager.Instance.CoreRunning) await Main.Reload();
+                if (i == (SatraState.I.Mode == "tun" ? 40 : 4) && !CoreManager.Instance.CoreRunning) await Main.Reload();
                 engaged = SatraState.I.Mode switch
                 {
                     "tun" => Cfg.TunModeItem.EnableTun && CoreManager.Instance.CoreRunning && CoreManager.Instance.TunRunning && TunIfaceUp(),
@@ -333,6 +334,7 @@ public class SatraCore : ReactiveObject
             if (gen != _connGen) return; // cancelled during the availability test: DisconnectAsync owns cleanup
             if (ok)
             {
+                _modeRetries = 0;
                 ServerSilent = false;
                 SessionUp = SessionDown = 0;
                 Since = DateTime.Now;
@@ -346,16 +348,19 @@ public class SatraCore : ReactiveObject
                 _socksOn = false;
                 await CoreManager.Instance.CoreStop();
                 LastError = await DiagnoseAsync();
-                if (SatraState.I.Mode != ConnModes.Ports && gen == _connGen)
+                // The chosen mode must either work or fail loudly: switching the user to Ports-only behind their
+                // back is what made "system proxy / whole device never connects" — one clean retry, then report.
+                if (SatraState.I.Mode != ConnModes.Ports && gen == _connGen && _modeRetries < 1)
                 {
-                    // System proxy / TUN could not be engaged: fall back to Ports only so the user is never left with nothing
-                    var failed = SatraState.I.Mode;
-                    SatraState.I.Mode = ConnModes.Ports;
-                    Toast?.Invoke(L.F("mode_fell_back", L.S(ConnModes.Label(failed))));
+                    _modeRetries++;
+                    Logging.SaveLog($"satra: mode {SatraState.I.Mode} did not engage, retrying once");
                     Set(ConnPhase.Off);
+                    await Task.Delay(1500);
+                    if (gen != _connGen) return;
                     await ConnectAsync(pick: false);
                     return;
                 }
+                _modeRetries = 0;
                 if (LastError != null) Toast?.Invoke(LastError);
                 Set(ConnPhase.Failed);
             }
@@ -437,6 +442,8 @@ public class SatraCore : ReactiveObject
     }
 
     private int _connGen;
+    /// <summary>How many times the current proxy/TUN attempt was retried (never silently downgraded to Ports).</summary>
+    private int _modeRetries;
     /// <summary>True while connect attempt <paramref name="gen"/> is still the current one (not cancelled by Off).</summary>
     internal bool IsCurrentConnect(int gen) => gen == _connGen;
 
