@@ -259,14 +259,18 @@ public class SatraCore : ReactiveObject
                     }
                     Status.SystemProxySelected = (int)ESysProxyType.ForcedClear;
                     // Bypass StatusBar toggle path entirely — never prompts for a password.
-                    if (!await Status.ApplyTunModeAsync(true))
+                    if (!Cfg.TunModeItem.EnableTun && !await Status.ApplyTunModeAsync(true, reload: false))
                     {
                         Toast?.Invoke(L.S("vpn_denied"));
                         Set(ConnPhase.Failed);
                         return;
                     }
+                    // Exactly one reload owns this connect: it starts xray, then the helper. Letting the config
+                    // change publish its own reload here restarted the helper mid-start (tunnel flapped every few
+                    // seconds and the probe kept being cut off, which is what looked like "TUN never connects").
+                    await Main.Reload();
                     // Off pressed while TUN was being enabled: undo, so no stale TUN flag survives
-                    if (gen != _connGen) { await Status.ApplyTunModeAsync(false); return; }
+                    if (gen != _connGen) { await Status.ApplyTunModeAsync(false, reload: false); return; }
                     break;
                 case "socks":
                     if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false);
@@ -287,8 +291,9 @@ public class SatraCore : ReactiveObject
             {
                 await Task.Delay(200);
                 if (gen != _connGen) return; // user pressed Off meanwhile: never reload/re-enable behind their back
-                // TUN start (helper + connectivity check) takes seconds; an early second reload would restart it mid-way
-                if (i == (SatraState.I.Mode == "tun" ? 40 : 4) && !CoreManager.Instance.CoreRunning) await Main.Reload();
+                // TUN already reloaded deterministically above; a second reload here would restart the helper
+                // mid-probe. Other modes have no start of their own, so they still need this net.
+                if (SatraState.I.Mode != "tun" && i == 4 && !CoreManager.Instance.CoreRunning) await Main.Reload();
                 engaged = SatraState.I.Mode switch
                 {
                     "tun" => Cfg.TunModeItem.EnableTun && CoreManager.Instance.CoreRunning && CoreManager.Instance.TunRunning && TunIfaceUp(),
@@ -344,7 +349,7 @@ public class SatraCore : ReactiveObject
             else
             {
                 Status.SystemProxySelected = (int)ESysProxyType.ForcedClear;
-                if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false);
+                if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false, reload: false);
                 _socksOn = false;
                 await CoreManager.Instance.CoreStop();
                 LastError = await DiagnoseAsync();
@@ -455,7 +460,8 @@ public class SatraCore : ReactiveObject
         _connGen++;
         Set(ConnPhase.Disconnecting);
         _socksOn = false;
-        if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false);
+        // CoreStop below is the cleanup; a published reload would start the core again right after it stopped.
+        if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false, reload: false);
         Status.SystemProxySelected = (int)ESysProxyType.ForcedClear;
         await Task.Delay(450);
         // OFF means OFF in every mode: stop the core so no local port stays open and nothing runs in the background

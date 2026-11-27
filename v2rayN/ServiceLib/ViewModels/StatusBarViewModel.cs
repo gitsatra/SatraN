@@ -433,8 +433,10 @@ public partial class StatusBarViewModel : MyReactiveObject
     /// <summary>
     /// Set TUN without the StatusBar toggle path (no password dialog). Used by SatraCore.
     /// On Linux, requires CAP_NET_ADMIN on packaged cores (setcap from .deb).
+    /// <paramref name="reload"/> lets SatraCore own the core lifecycle: it reloads (or stops the core) itself
+    /// right after, and a published reload would race that and restart the TUN helper mid-start.
     /// </summary>
-    public async Task<bool> ApplyTunModeAsync(bool enable)
+    public async Task<bool> ApplyTunModeAsync(bool enable, bool reload = true)
     {
         if (enable && Utils.IsLinux() && AllowEnableTun() == false)
         {
@@ -454,7 +456,7 @@ public partial class StatusBarViewModel : MyReactiveObject
         }
 
         await ConfigHandler.SaveConfig(_config);
-        ReloadRequested.Publish();
+        if (reload) ReloadRequested.Publish();
         return true;
     }
 

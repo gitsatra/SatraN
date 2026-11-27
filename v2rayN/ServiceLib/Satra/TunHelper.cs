@@ -241,11 +241,16 @@ public static class TunHelper
         var end = DateTime.UtcNow + deadline;
         while (DateTime.UtcNow < end)
         {
-            foreach (var u in CheckUrls)
+            // Probe every target at once: the first HTTP answer wins, so a working tunnel is confirmed in a
+            // second instead of walking a list that may hold a dead host for 3 s each.
+            using var cts = new CancellationTokenSource(end - DateTime.UtcNow);
+            var probes = CheckUrls.Select(async u =>
             {
-                try { using var r = await h.GetAsync(u); if ((int)r.StatusCode < 500) return true; } catch { }
-                if (DateTime.UtcNow >= end) break;
-            }
+                try { using var r = await h.GetAsync(u, cts.Token); return (int)r.StatusCode < 500; }
+                catch { return false; }
+            }).ToList();
+            var answers = await Task.WhenAll(probes);
+            if (answers.Any(ok => ok)) return true;
             await Task.Delay(500);
         }
         return false;
