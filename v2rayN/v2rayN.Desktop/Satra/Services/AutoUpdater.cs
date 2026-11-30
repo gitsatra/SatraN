@@ -40,7 +40,7 @@ public static class AutoUpdater
         Found = new(true, ver, ver, null, Path.GetFileName(path));
         ReadyPath = path;
         Progress = 1;
-        State = St.Ready;
+        Set(St.Ready); // Home/Settings may already be built: announce so the banner shows up
     }
 
     private static void ForgetReady()
