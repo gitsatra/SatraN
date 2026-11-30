@@ -47,7 +47,9 @@ public static class Hardening
                 // Direct (local) sites: resolve with the region's domestic DNS, not v2rayN's Chinese default.
                 if (string.IsNullOrEmpty(d.DirectDNS) || d.DirectDNS.Contains("119.29.29.29") && st.Routing != "china")
                     d.DirectDNS = LocalRules.DirectDns(st.Routing);
-                st.Mode = ServiceLib.Satra.ConnModes.Default; // v1.8: Ports only is the default, like v2rayN
+                // Never clobber the mode the user picked (that made whole-device revert to Ports-only on every
+                // app start). Only an invalid/empty value falls back to the default.
+                if (!ServiceLib.Satra.ConnModes.IsValid(st.Mode)) st.Mode = ServiceLib.Satra.ConnModes.Default;
                 if (OperatingSystem.IsWindows()) EnsureHotkey(cfg);
                 await ConfigHandler.SaveConfig(cfg);
                 st.Hardened = Revision;

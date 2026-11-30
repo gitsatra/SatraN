@@ -35,9 +35,9 @@ public class SatraCore : ReactiveObject
         I = this;
         Main = main;
         Phase = ConnPhase.Off; // startup always clean (Program.cs cleared proxy/TUN)
-        // v1.8: every launch starts in "Ports only" (like v2rayN): the core runs on the selected config and
-        // 127.0.0.1 ports just work; system proxy / TUN are explicit, separate choices on Home.
-        SatraState.I.Mode = ConnModes.Default;
+        // v1.9.x: the mode the user picked survives a restart — a VPN that silently reopens in "Ports only" on
+        // every launch is exactly what made whole-device look like it never covers the machine.
+        if (!ConnModes.IsValid(SatraState.I.Mode)) SatraState.I.Mode = ConnModes.Default;
         if (Phase == ConnPhase.On) Since = DateTime.Now;
         AppEvents.DispatcherStatisticsRequested.AsObservable().ObserveOn(RxSchedulers.MainThreadScheduler).Subscribe(OnStats);
         // Ping/speed rows update themselves via SpeedTestUpdated; do not RaiseChanged (that rebuilds pages).
