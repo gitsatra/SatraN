@@ -101,6 +101,7 @@ public class ServersPage : IPage
         m.Items.Add(Mi(L.S("cm_edit"), () => ServerEditor.Open(p)));
         m.Items.Add(Mi(L.S("cm_duplicate"), () => _ = Do(async c => await ConfigHandler.CopyServer(c, [await Prof(p)]))));
         m.Items.Add(Mi(L.S("ping"), () => _ = PingGuard.One(p)));
+        m.Items.Add(Mi(L.S("cm_exit"), () => _ = ExitProbe.ProbeAsync(p)));
         var mux = new MenuItem { Header = L.S("mux"), ToggleType = MenuItemToggleType.CheckBox };
         m.Opening += async (_, _) =>
         {
@@ -490,6 +491,10 @@ public class ServersPage : IPage
         var exitCc = NetBadges.ExitCc(p);
         var flag = NetBadges.FlagView(exitCc, 24);
         flag.VerticalAlignment = VerticalAlignment.Center;
+        // each row's own measured exit (stored per config, updated when this config actually connects)
+        ToolTip.SetTip(flag, exitCc != null && SatraState.I.Geo.TryGetValue(NetBadges.GeoKey(p), out var eg) && eg.Ip.Length > 0
+            ? L.F("exit_ip", eg.Ip, exitCc)
+            : L.S("exit_unknown"));
 
         var badges = new List<Control> { Ui.Pill(Proto(p), P.Text2, P.Fill, 10) };
         if (isActive) badges.Add(Ui.Pill(L.S("active"), P.Success, P.SuccessSoft, 10));

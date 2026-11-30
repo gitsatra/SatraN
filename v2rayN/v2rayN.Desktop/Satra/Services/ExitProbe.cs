@@ -30,8 +30,9 @@ public static class ExitProbe
         ("http://ip-api.com/json/?fields=status,countryCode,query", j => (j["query"]?.ToString(), j["countryCode"]?.ToString())),
     ];
 
-    /// <summary>A measured exit older than this is re-probed (flags follow server moves).</summary>
-    private const int MaxAgeHours = 12;
+    // Probing policy (agreed with the user, mirrors SatraNG): measure a config once when it is new, and
+    // otherwise only when the live exit it reports differs from the IP saved for it. A blanket re-probe on
+    // every subscription refresh burned CPU/data and changed nothing.
 
     /// <summary>Ask the fallback chain through a given local proxy port.</summary>
     public static async Task<(string ip, string cc)?> LookupAsync(int port, CancellationToken ct = default)
@@ -56,26 +57,20 @@ public static class ExitProbe
     public static IEnumerable<ProfileItemModel> Missing() =>
         SatraCore.I.Profiles.ProfileItems.Where(p => !SatraState.I.Geo.ContainsKey(NetBadges.GeoKey(p)));
 
-    /// <summary>Configs with no measured exit, or a measurement older than <see cref="MaxAgeHours"/>.</summary>
-    private static IEnumerable<ProfileItemModel> Stale()
-    {
-        var cutoff = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - MaxAgeHours * 3600;
-        foreach (var p in SatraCore.I.Profiles.ProfileItems)
-        {
-            if (p.ConfigType == EConfigType.Custom) continue;
-            if (!SatraState.I.Geo.TryGetValue(NetBadges.GeoKey(p), out var g) || g.Cc.Length != 2 || g.At < cutoff) yield return p;
-        }
-    }
+    /// <summary>Re-measure configs; without <paramref name="force"/> only the ones with no stored exit (new ones).</summary>
+    public static Task ProbeAsync(bool force = false) =>
+        ProbeListAsync((force ? SatraCore.I.Profiles.ProfileItems : Missing())
+            .Where(p => p.ConfigType != EConfigType.Custom).ToList());
 
-    /// <summary>Re-measure the given configs; without arguments only missing or stale (&gt;12 h) exits.</summary>
-    public static async Task ProbeAsync(bool force = false)
+    /// <summary>Manual "re-check this server's exit" from the row menu.</summary>
+    public static Task ProbeAsync(ProfileItemModel one) => ProbeListAsync([one]);
+
+    private static async Task ProbeListAsync(List<ProfileItemModel> list)
     {
         if (!await Gate.WaitAsync(0)) return;
         Running = true;
         try
         {
-            var list = (force ? SatraCore.I.Profiles.ProfileItems : Stale())
-                .Where(p => p.ConfigType != EConfigType.Custom).ToList();
             var ids = list.Select(p => p.IndexId).ToList();
             if (ids.Count == 0) return;
             var map = await AppManager.Instance.GetProfileItemsByIndexIdsAsMap(ids);

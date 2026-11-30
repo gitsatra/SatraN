@@ -430,9 +430,15 @@ public class SatraCore : ReactiveObject
             {
                 // Tor exit badge on Home: cached list (6 h), refilled through the proxy only when stale
                 try { await TorExits.GetAsync(port, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(25)); } catch { }
-                lock (SatraState.I.Geo) SatraState.I.Geo[NetBadges.GeoKey(a)] = new ExitGeo { Cc = v.cc, Ip = v.ip, At = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
-                SatraState.Save();
-                Changed?.Invoke();
+                var key = NetBadges.GeoKey(a);
+                // the stored exit is only rewritten when it really changed (this is the cheap
+                // "same IP as before?" check the user asked for; no periodic full re-probe needed)
+                if (!SatraState.I.Geo.TryGetValue(key, out var old) || old.Ip != v.ip || old.Cc != v.cc)
+                {
+                    lock (SatraState.I.Geo) SatraState.I.Geo[key] = new ExitGeo { Cc = v.cc, Ip = v.ip, At = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+                    SatraState.Save();
+                    Changed?.Invoke();
+                }
             }
         }
         catch { }
@@ -576,8 +582,9 @@ public class SatraCore : ReactiveObject
         // exit IPs are re-learned after a subscription update
         SatraState.Save();
         Changed?.Invoke();
-        // re-measure every config's real exit after a subscription update (old flags stay visible until replaced)
-        _ = Task.Run(() => ExitProbe.ProbeAsync(force: true));
+        // only configs that arrived new in this update need an exit measurement; the rest keep the IP
+        // that was already stored for them (a changed exit is caught on connect)
+        _ = Task.Run(() => ExitProbe.ProbeAsync());
     }
 
     /// <summary>Per-subscription schedule: each sub's own interval, else 6 h when global auto-update is on. Only due subs are fetched.</summary>
