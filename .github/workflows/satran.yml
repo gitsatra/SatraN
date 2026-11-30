@@ -77,5 +77,41 @@ jobs:
           name: SatraN-${{ matrix.rid }}
           path: dist/*
           retention-days: 14
-  # Releases stay private: artifacts only. Signing (Windows Authenticode, Apple notarization) is
-  # intentionally not configured until certificates are provided.
+
+  # Publish a GitHub Release for every v* tag so Windows / Linux / macOS downloads update.
+  # Signs nothing: the Windows installer and the .app bundles are unsigned unless
+  # certificates are added (SmartScreen / Gatekeeper will warn).
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SatraN-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: SatraN ${{ github.ref_name }}
+          body: |
+            SatraN ${{ github.ref_name }}
+
+            Builds for Windows, Linux and macOS are attached below.
+
+            - Windows: `SatraN-Setup-*.exe` (installer) or `SatraN-*-win-x64.zip` (portable)
+            - Linux: `satran_*_amd64.deb` or `SatraN-*-linux-x64.tar.gz`
+            - macOS: `SatraN-*-osx-x64.app.zip` / `SatraN-*-osx-arm64.app.zip`
+
+            The Windows installer is unsigned: SmartScreen > More info > Run anyway.
+            The macOS bundles are unsigned: right-click > Open the first time.
+            Verify downloads against `SHA256SUMS`.
+          files: dist/*
+          fail_on_unmatched_files: true
