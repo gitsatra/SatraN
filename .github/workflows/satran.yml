@@ -40,7 +40,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "ver=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT; else echo "ver=1.0.0-ci.${GITHUB_RUN_NUMBER}" >> $GITHUB_OUTPUT; fi
       - name: Publish
-        run: dotnet publish v2rayN/v2rayN.Desktop/v2rayN.Desktop.csproj -c Release -r ${{ matrix.rid }} -p:SelfContained=true -p:PublishSingleFile=false -o pub
+        run: dotnet publish v2rayN/v2rayN.Desktop/v2rayN.Desktop.csproj -c Release -r ${{ matrix.rid }} -p:SelfContained=true -p:PublishSingleFile=false -p:SatraVersion=${{ steps.v.outputs.ver }} -o pub
       - name: Xray core
         run: |
           curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/${{ matrix.xray }}.zip
