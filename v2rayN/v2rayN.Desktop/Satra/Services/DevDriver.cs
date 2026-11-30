@@ -149,6 +149,10 @@ public static class DevDriver
                 File.AppendAllText(Path.Combine(dir, "fetch.txt"), $"{DateTime.Now:HH:mm:ss} {arg} {res} {sw.ElapsedMilliseconds}ms\n");
                 break;
             }
+            case "exitprobe":
+                await ExitProbe.ProbeAsync(force: true);
+                File.WriteAllLines(Path.Combine(dir, "geo.txt"), SatraState.I.Geo.Select(kv => $"{kv.Key} {kv.Value.Cc} {kv.Value.Ip} {kv.Value.At}"));
+                break;
             case "upcheck": await AutoUpdater.RunAsync(true); break;
             case "upstate": File.AppendAllText(Path.Combine(dir, "up.txt"), $"{DateTime.Now:HH:mm:ss} {AutoUpdater.State} {AutoUpdater.Found?.Version} {AutoUpdater.Progress:0.00} {AutoUpdater.Error}\n"); break;
             case "click":

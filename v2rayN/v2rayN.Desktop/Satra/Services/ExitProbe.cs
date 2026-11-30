@@ -15,13 +15,23 @@ public static class ExitProbe
     private static readonly SemaphoreSlim Gate = new(1, 1);
     public static bool Running { get; private set; }
 
+    /// <summary>
+    /// One fixed order for every lookup (active config, all configs, security check) so the same exit is
+    /// labelled the same everywhere: ipwho.is first, then ip.sb, country.is and ip-api. The providers
+    /// disagree for hosting IPs (the same address is US on ip.sb, FI on ipwho.is, DE on country.is), so
+    /// whatever answers first must be the one every config is measured with - mixing them made rows flip
+    /// between countries.
+    /// </summary>
     private static readonly (string url, Func<JsonNode, (string? ip, string? cc)> parse)[] Services =
     [
-        ("https://api.ip.sb/geoip", j => (j["ip"]?.ToString(), j["country_code"]?.ToString())),
-        ("http://ip-api.com/json/?fields=status,countryCode,query", j => (j["query"]?.ToString(), j["countryCode"]?.ToString())),
-        ("https://api.country.is/", j => (j["ip"]?.ToString(), j["country"]?.ToString())),
         ("https://ipwho.is/", j => (j["ip"]?.ToString(), j["country_code"]?.ToString())),
+        ("https://api.ip.sb/geoip", j => (j["ip"]?.ToString(), j["country_code"]?.ToString())),
+        ("https://api.country.is/", j => (j["ip"]?.ToString(), j["country"]?.ToString())),
+        ("http://ip-api.com/json/?fields=status,countryCode,query", j => (j["query"]?.ToString(), j["countryCode"]?.ToString())),
     ];
+
+    /// <summary>A measured exit older than this is re-probed (flags follow server moves).</summary>
+    private const int MaxAgeHours = 12;
 
     /// <summary>Ask the fallback chain through a given local proxy port.</summary>
     public static async Task<(string ip, string cc)?> LookupAsync(int port, CancellationToken ct = default)
@@ -46,14 +56,26 @@ public static class ExitProbe
     public static IEnumerable<ProfileItemModel> Missing() =>
         SatraCore.I.Profiles.ProfileItems.Where(p => !SatraState.I.Geo.ContainsKey(NetBadges.GeoKey(p)));
 
-    /// <summary>Probe the given configs (default: all with no known exit).</summary>
-    public static async Task ProbeAsync(IEnumerable<ProfileItemModel>? which = null)
+    /// <summary>Configs with no measured exit, or a measurement older than <see cref="MaxAgeHours"/>.</summary>
+    private static IEnumerable<ProfileItemModel> Stale()
+    {
+        var cutoff = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - MaxAgeHours * 3600;
+        foreach (var p in SatraCore.I.Profiles.ProfileItems)
+        {
+            if (p.ConfigType == EConfigType.Custom) continue;
+            if (!SatraState.I.Geo.TryGetValue(NetBadges.GeoKey(p), out var g) || g.Cc.Length != 2 || g.At < cutoff) yield return p;
+        }
+    }
+
+    /// <summary>Re-measure the given configs; without arguments only missing or stale (&gt;12 h) exits.</summary>
+    public static async Task ProbeAsync(bool force = false)
     {
         if (!await Gate.WaitAsync(0)) return;
         Running = true;
         try
         {
-            var list = (which ?? Missing()).Where(p => p.ConfigType != EConfigType.Custom).ToList();
+            var list = (force ? SatraCore.I.Profiles.ProfileItems : Stale())
+                .Where(p => p.ConfigType != EConfigType.Custom).ToList();
             var ids = list.Select(p => p.IndexId).ToList();
             if (ids.Count == 0) return;
             var map = await AppManager.Instance.GetProfileItemsByIndexIdsAsMap(ids);
@@ -77,7 +99,7 @@ public static class ExitProbe
                 try
                 {
                     proc = await CoreManager.Instance.LoadCoreConfigSpeedtest(items);
-                    if (proc == null) continue;
+                    if (proc == null) { Logging.SaveLog($"satra exit probe: test core did not start for {items.Count} config(s)"); continue; }
                     await Task.Delay(1200);
                     await Parallel.ForEachAsync(items.Where(x => x.AllowTest), new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (it, ct) =>
                     {

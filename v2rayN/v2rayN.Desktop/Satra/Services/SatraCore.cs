@@ -576,9 +576,8 @@ public class SatraCore : ReactiveObject
         // exit IPs are re-learned after a subscription update
         SatraState.Save();
         Changed?.Invoke();
-        // re-measure exit IPs after a subscription update (old flags stay visible until replaced)
-        // only configs with no known exit (new ones) — re-probing every server on each update wasted CPU/data
-        _ = Task.Run(() => ExitProbe.ProbeAsync());
+        // re-measure every config's real exit after a subscription update (old flags stay visible until replaced)
+        _ = Task.Run(() => ExitProbe.ProbeAsync(force: true));
     }
 
     /// <summary>Per-subscription schedule: each sub's own interval, else 6 h when global auto-update is on. Only due subs are fetched.</summary>
