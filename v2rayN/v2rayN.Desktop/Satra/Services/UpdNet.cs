@@ -81,13 +81,26 @@ public static class UpdNet
     private static string[] Candidates(string url) => HubMirror(url) is { } m ? [url, m] : [url];
 
     /// <summary>
-    /// Newest release tag of a GitHub repo (without the leading "v").
-    /// Reads the releases atom feed first: it is served by github.com (not api.github.com), needs no
-    /// token and is not subject to the 60 requests/hour per-IP REST limit that made every update check
-    /// show "Couldn't check" once that quota was spent. The REST API is only a fallback.
+    /// Newest <em>stable</em> release tag of a GitHub repo (without the leading "v").
+    /// github.com/<repo>/releases/latest redirects to the newest non-prerelease tag, with no token and
+    /// no part in api.github.com's 60 requests/hour per-IP limit (which, once spent, made every update
+    /// check show "Couldn't check"). The atom feed is the fallback for repos without a stable release,
+    /// and the REST API the last resort.
     /// </summary>
     public static async Task<string> LatestTagAsync(string repo, CancellationToken ct = default)
     {
+        try
+        {
+            var final = await FinalUriAsync($"https://github.com/{repo}/releases/latest", ct);
+            if (final is { } u && u.AbsolutePath.Contains("/releases/tag/", StringComparison.Ordinal))
+            {
+                var tag = u.AbsolutePath.TrimEnd('/').Split('/')[^1];
+                if (tag.StartsWith('v')) tag = tag[1..];
+                if (tag.Length > 0) return tag;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { Logging.SaveLog("gh latest " + repo, ex); }
+
         try
         {
             var xml = await GetStringAsync($"https://github.com/{repo}/releases.atom", ct);
@@ -102,6 +115,25 @@ public static class UpdNet
 
         using var jd = JsonDocument.Parse(await GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", ct));
         return (jd.RootElement.GetProperty("tag_name").GetString() ?? "").TrimStart('v');
+    }
+
+    /// <summary>Final URL after redirects (the body is never read: headers only).</summary>
+    private static async Task<Uri?> FinalUriAsync(string url, CancellationToken ct)
+    {
+        Exception? last = null;
+        await foreach (var (route, c) in Routes(url, ct))
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(route == "direct" ? 12 : 20));
+                using var r = await c.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                LastRoute = route;
+                if (r.RequestMessage?.RequestUri is { } u) return u;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && !Missing(ex)) { last = ex; Logging.SaveLog($"updnet {route} failed {url}: {ex.Message}"); }
+        }
+        throw last ?? new HttpRequestException("unreachable");
     }
 
     public static async Task<string> GetStringAsync(string url, CancellationToken ct = default)
