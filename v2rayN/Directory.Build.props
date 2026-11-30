@@ -4,7 +4,7 @@
         <Version>7.25.6</Version>
         <!-- SatraN's own version (shown in-app and used for update checks). CI overrides it with
              -p:SatraVersion=<tag version>; the app reads it back from AssemblyInformationalVersion. -->
-        <SatraVersion Condition="'$(SatraVersion)' == ''">1.9.6</SatraVersion>
+        <SatraVersion Condition="'$(SatraVersion)' == ''">1.9.7</SatraVersion>
         <InformationalVersion>$(SatraVersion)</InformationalVersion>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     </PropertyGroup>

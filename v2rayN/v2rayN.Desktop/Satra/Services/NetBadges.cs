@@ -88,10 +88,45 @@ public static class NetBadges
         lock (SatraState.I.Geo) foreach (var p in items) SatraState.I.Geo.Remove(GeoKey(p));
     }
 
-    /// Windows has no colour flag glyphs (it shows two letters), so draw a neat code tile there.
+    /// <summary>
+    /// Bundled Twemoji Mozilla (COLR) gives Windows real colour flags: Segoe UI Emoji deliberately has no
+    /// country flags, which is why the rows used to show a two-letter tile. Non-Windows systems already
+    /// have native flag glyphs; if the resource is missing the tile is still used.
+    /// </summary>
+    private static readonly Lazy<FontFamily?> FlagsFont = new(() =>
+    {
+        try
+        {
+            const string path = "avares://SatraN/Assets/flags/Twemoji.Mozilla.ttf";
+            return Avalonia.Platform.AssetLoader.Exists(new Uri(path)) ? new FontFamily(path + "#Twemoji Mozilla") : null;
+        }
+        catch { return null; }
+    });
+
+    private static string EmojiFlag(string cc) =>
+        string.Concat(cc.ToUpperInvariant().Select(ch => char.ConvertFromUtf32(0x1F1E6 + ch - 'A')));
+
     public static Control FlagView(string? cc, double size)
     {
-        if (!OperatingSystem.IsWindows()) { var t = Ui.T(Flag(cc), size); t.VerticalAlignment = VerticalAlignment.Center; return t; }
+        if (!OperatingSystem.IsWindows())
+        {
+            var t = Ui.T(Flag(cc), size);
+            t.VerticalAlignment = VerticalAlignment.Center;
+            return t;
+        }
+        if (cc is { Length: 2 } && FlagsFont.Value is { } ff)
+        {
+            return new Border
+            {
+                Width = size * 1.3, Height = size * 0.95, CornerRadius = new CornerRadius(3), ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = EmojiFlag(cc), FontFamily = ff, FontSize = size * 0.95,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+        }
         var label = cc is { Length: 2 } ? cc.ToUpperInvariant() : "··";
         return new Border
         {
