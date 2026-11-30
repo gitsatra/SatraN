@@ -51,11 +51,12 @@ public class ProfileModesTests
     }
 
     [Test]
-    public void Secure_blocks_quic_dns_over_proxy_utls_fragment_in_xray()
+    public void Secure_keeps_quic_dns_over_proxy_utls_fragment_in_xray()
     {
         var j = JsonNode.Parse(ProfileModes.Apply(Xray, false, "secure", false))!;
-        var r0 = j["routing"]!["rules"]![0]!;
-        Ok((string)r0["network"]! == "udp" && (string)r0["port"]! == "443" && (string)r0["outboundTag"]! == "block");
+        // QUIC/UDP 443 must ride the tunnel like everything else (whole-device parity with a normal VPN).
+        Ok(!j["routing"]!["rules"]!.AsArray().Any(r => (string?)r!["network"] == "udp" && (string?)r!["port"] == "443"),
+            "secure must not block UDP/443");
         Ok(j["outbounds"]!.AsArray().Any(o => (string?)o!["tag"] == "block"));
         var tls = j["outbounds"]![0]!["streamSettings"]!["tlsSettings"]!;
         Ok((string)tls["fingerprint"]! == "chrome" && (bool)tls["allowInsecure"]! == false);
@@ -82,7 +83,8 @@ public class ProfileModesTests
         var j = JsonNode.Parse(ProfileModes.Apply(Sbox, true, "secure", true))!;
         var rules = j["route"]!["rules"]!.AsArray();
         Ok((string)rules[1]!["action"]! == "hijack-dns");
-        Ok((string)rules[2]!["action"]! == "reject" && (int)rules[2]!["port"]! == 443);
+        Ok(!rules.Any(r => (string?)r!["action"] == "reject" && (string?)r!["network"] == "udp"),
+            "sing-box must not reject UDP/443");
         Ok(j["inbounds"]![0]!["address"]!.AsArray().All(a => !((string)a!).Contains(':')));
         Ok((bool)j["outbounds"]![0]!["tls"]!["insecure"]! == false);
     }

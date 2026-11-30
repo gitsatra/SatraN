@@ -26,7 +26,7 @@ public static class ProfileModes
                 break;
             case Secure:
             case Fortress:
-                l.Add(("ch_dns_proxy", null)); l.Add(("ch_quic_block", null)); l.Add(("ch_utls", null)); l.Add(("ch_fragment", null)); l.Add(("ch_ipv6_off", null));
+                l.Add(("ch_dns_proxy", null)); l.Add(("ch_quic_allow", null)); l.Add(("ch_utls", null)); l.Add(("ch_fragment", null)); l.Add(("ch_ipv6_off", null));
                 if (tun && mode == Fortress) l.Add(("ch_strict", null));
                 break;
             case Stream:
@@ -34,7 +34,7 @@ public static class ProfileModes
                 if (tun) { l.Add(("ch_stack", "mixed")); l.Add(("ch_mtu", "1500")); }
                 break;
             case Eco:
-                l.Add(("ch_ads", null)); l.Add(("ch_mux_on", null)); l.Add(("ch_quic_block", null));
+                l.Add(("ch_ads", null)); l.Add(("ch_mux_on", null)); l.Add(("ch_quic_allow", null));
                 break;
         }
         if (l.Count == 0) l.Add(("ch_none", null));
@@ -74,7 +74,7 @@ public static class ProfileModes
             case Fortress:
                 l.Add(new("md_dns_doh", Act.Set, "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query", "why_sec_dns"));
                 l.Add(new("md_ipv4", Act.Set, "queryStrategy=UseIPv4 / ipv4_only", "why_sec_ipv6"));
-                l.Add(new("md_quic", Act.Off, "udp/443 → block", "why_sec_quic"));
+                l.Add(new("md_quic", Act.On, "UDP/QUIC allowed", "why_quic_all"));
                 l.Add(new("md_utls", Act.On, "fingerprint=chrome (if empty)", "why_sec_utls"));
                 l.Add(new("md_frag", Act.On, "fragment tlshello 100-200 / 10-20 ms (TLS, not Reality)", "why_sec_frag"));
                 l.Add(new("md_insecure", Act.Off, "allowInsecure=false", "why_sec_insecure"));
@@ -89,7 +89,7 @@ public static class ProfileModes
             case Eco:
                 l.Add(new("md_ads", Act.On, "geosite:category-ads-all → block", "why_eco_ads"));
                 l.Add(new("md_mux", Act.On, "mux concurrency=8 (not Vision/Reality)", "why_eco_mux"));
-                l.Add(new("md_quic", Act.Off, "udp/443 → block", "why_eco_quic"));
+                l.Add(new("md_quic", Act.On, "UDP/QUIC allowed", "why_quic_all"));
                 break;
         }
         return l;
@@ -170,7 +170,9 @@ public static class ProfileModes
         {
             EnsureXrayBlock(o);
             var rules = XrayRules(o);
-            var pre = new List<JsonObject> { new() { ["type"] = "field", ["network"] = "udp", ["port"] = "443", ["outboundTag"] = "block" } };
+            // QUIC/UDP 443 is no longer blocked: blocking it made VPN mode behave unlike a full tunnel
+            // (apps that only speak QUIC silently failed). UDP stays on the proxy like any other flow.
+            var pre = new List<JsonObject>();
             if (mode == Eco) pre.Add(new JsonObject { ["type"] = "field", ["domain"] = new JsonArray("geosite:category-ads-all"), ["outboundTag"] = "block" });
             for (var i = pre.Count - 1; i >= 0; i--) rules?.Insert(0, pre[i]);
         }
@@ -219,14 +221,8 @@ public static class ProfileModes
                 if (secure && i["address"] is JsonArray addr)
                     foreach (var x in addr.ToList()) if (((string?)x ?? "").Contains(':')) addr.Remove(x);
             }
-        if (secure || mode == Eco)
-        {
-            if (o["route"] is not JsonObject r) { r = new JsonObject(); o["route"] = r; }
-            if (r["rules"] is not JsonArray rules) { rules = new JsonArray(); r["rules"] = rules; }
-            // after the sniff/hijack-dns actions sing-box puts first, so DNS keeps working
-            var at = 0;
-            for (var k = 0; k < rules.Count; k++) if (rules[k] is JsonObject ro && (string?)ro["action"] is "sniff" or "hijack-dns" or "resolve") at = k + 1;
-            rules.Insert(at, new JsonObject { ["network"] = "udp", ["port"] = 443, ["action"] = "reject" });
-        }
+        // QUIC/UDP 443 is deliberately NOT blocked in any mode: the whole-device tunnel must behave like a
+        // full VPN (Outline/OpenVPN), where apps that only speak QUIC keep working. UDP rides the proxy.
+
     }
 }

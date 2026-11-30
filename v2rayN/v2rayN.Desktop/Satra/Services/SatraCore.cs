@@ -76,7 +76,7 @@ public class SatraCore : ReactiveObject
     private async Task AutoStartAsync()
     {
         if (!SatraState.I.AutoStart || Phase != ConnPhase.Off) return;
-        Logging.SaveLog("satra: auto-start (ports only)");
+        Logging.SaveLog($"satra: auto-start (mode {SatraState.I.Mode})");
         await ConnectAsync(pick: false);
     }
 

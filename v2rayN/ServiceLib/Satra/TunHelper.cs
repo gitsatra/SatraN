@@ -451,7 +451,28 @@ public static class TunHelper
     /// <summary>Removes anything a crashed core could have left behind (Linux: sing-box auto_route rules, tun link, resolved DNS).</summary>
     private static void Cleanup()
     {
-        if (OperatingSystem.IsWindows()) return;
+        if (OperatingSystem.IsWindows())
+        {
+            // A crashed/killed session can leave a sing-box behind that still holds cache.db; every later start
+            // then dies with "initialize cache-file: timeout" and the app reconnects in a loop. Only our own
+            // binary (same path as CoreExe) is touched.
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("sing-box"))
+                {
+                    try
+                    {
+                        if (!string.Equals(p.MainModule?.FileName, CoreExe, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (p.Id == _core?.Id) continue;
+                        p.Kill(true);
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+            return;
+        }
         var ip = File.Exists("/usr/sbin/ip") ? "/usr/sbin/ip" : "/sbin/ip";
         foreach (var fam in new[] { "-4", "-6" })
             for (var pref = 9000; pref <= 9010; pref++)

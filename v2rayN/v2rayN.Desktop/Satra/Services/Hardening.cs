@@ -64,7 +64,32 @@ public static class Hardening
             cfg.TunModeItem.EnableLegacyProtect = true;
             _ = ConfigHandler.SaveConfig(cfg);
         }
+        try { await AllowQuicAsync(); } catch (Exception ex) { Logging.SaveLog("satra quic migration", ex); }
         foreach (var f in new[] { "guiNConfig.json", "guiNDB.db", "satra.json" }) SecureStore.Restrict(Utils.GetConfigPath(f));
+    }
+
+    /// <summary>
+    /// v2rayN's built-in routing templates start with a "block UDP/443" rule. Inside a whole-device tunnel that
+    /// silently breaks QUIC for every app (calls, games, video) while the tunnel claims to carry everything, so
+    /// the rule is removed from every stored routing table. Idempotent: only rewrites items that still have it.
+    /// </summary>
+    private static async Task AllowQuicAsync()
+    {
+        var items = await AppManager.Instance.RoutingItems();
+        if (items == null) return;
+        foreach (var it in items)
+        {
+            if (string.IsNullOrEmpty(it.RuleSet)) continue;
+            var rules = ServiceLib.Common.JsonUtils.Deserialize<List<ServiceLib.Models.Entities.RulesItem>>(it.RuleSet);
+            if (rules == null || rules.Count == 0) continue;
+            var n = rules.RemoveAll(r => r.OutboundTag == "block" && r.Network == "udp"
+                && (r.Port ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains("443"));
+            if (n == 0) continue;
+            it.RuleSet = ServiceLib.Common.JsonUtils.Serialize(rules, false);
+            it.RuleNum = rules.Count;
+            await ServiceLib.Helper.SQLiteHelper.Instance.ReplaceAsync(it);
+            Logging.SaveLog($"satra: QUIC block removed from routing '{it.Remarks}' ({n} rule(s))");
+        }
     }
 
     private static void EnsureHotkey(Config cfg)
