@@ -88,6 +88,9 @@ public class SatraState
     public bool AutoAssets { get; set; } = true;
     public long LastAssetCheck { get; set; }
     public long LastAppCheck { get; set; }
+    /// <summary>Verified app package waiting to be installed (survives an app restart).</summary>
+    public string UpdatePath { get; set; } = "";
+    public string UpdateVer { get; set; } = "";
     public int Hardened { get; set; }
     public List<string> Favorites { get; set; } = [];
     /// Last good latency per server, keyed by address:port:id so it survives subscription refreshes.

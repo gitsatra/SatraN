@@ -21,8 +21,35 @@ public static class AutoUpdater
 
     public static void Start()
     {
+        RestoreReady();
         DispatcherTimer.RunOnce(() => _ = RunAsync(false), TimeSpan.FromSeconds(15));
         DispatcherTimer.Run(() => { _ = RunAsync(false); return true; }, TimeSpan.FromHours(12));
+    }
+
+    /// <summary>
+    /// A package downloaded by a previous session is kept in %TEMP%\SatraN-update and remembered in
+    /// SatraState, so closing the app before pressing "Update &amp; restart" no longer throws the
+    /// update away: after a restart the Home banner still offers the same verified file.
+    /// </summary>
+    private static void RestoreReady()
+    {
+        var path = SatraState.I.UpdatePath;
+        var ver = SatraState.I.UpdateVer;
+        if (path.Length == 0 || ver.Length == 0) return;
+        if (!File.Exists(path) || !SatraAppUpdate.IsNewer(ver, Identity.Version)) { ForgetReady(); return; }
+        Found = new(true, ver, ver, null, Path.GetFileName(path));
+        ReadyPath = path;
+        Progress = 1;
+        State = St.Ready;
+    }
+
+    private static void ForgetReady()
+    {
+        try { if (SatraState.I.UpdatePath.Length > 0) File.Delete(SatraState.I.UpdatePath); } catch { }
+        SatraState.I.UpdatePath = "";
+        SatraState.I.UpdateVer = "";
+        SatraState.Save();
+        ReadyPath = null;
     }
 
     private static void Set(St s) { State = s; Dispatcher.UIThread.Post(() => Changed?.Invoke()); }
@@ -55,6 +82,7 @@ public static class AutoUpdater
         {
             Found = null;
             Error = r.Version == null ? L.S("asset_err_check") : null;
+            if (SatraState.I.UpdatePath.Length > 0) ForgetReady();
             Set(r.Version == null ? St.Error : St.UpToDate);
             return;
         }
@@ -78,6 +106,9 @@ public static class AutoUpdater
         var (ok, path, err) = await SatraAppUpdate.DownloadAsync(u.AssetUrl, u.AssetName, prog, default, u.Sha256);
         if (!ok || path == null) { Error = err ?? L.S("asset_err_download"); Set(St.Error); return; }
         ReadyPath = path;
+        SatraState.I.UpdatePath = path;
+        SatraState.I.UpdateVer = u.Version ?? "";
+        SatraState.Save();
         Progress = 1;
         Set(St.Ready);
     }
@@ -90,6 +121,7 @@ public static class AutoUpdater
         Set(St.Installing);
         var err = await SatraAppUpdate.InstallAsync(ReadyPath);
         if (err != null) { Error = err; Set(St.Ready); SatraCore.I.Notify(err); }
+        else ForgetReady(); // the new version starts on its own; drop the downloaded copy
     }
 
     private static async Task AssetsAsync()

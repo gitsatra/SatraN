@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Text.Json;
 
 namespace v2rayN.Desktop.Satra.Services;
 
@@ -80,11 +79,9 @@ public static class AssetUpdates
         return new Info(k, cur, latest, at, Directory.Exists(Rb(k)) && Directory.EnumerateFileSystemEntries(Rb(k)).Any());
     }
 
-    private static async Task<string> GhLatestTag(string repo, CancellationToken ct)
-    {
-        using var doc = JsonDocument.Parse(await UpdNet.GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", ct));
-        return doc.RootElement.GetProperty("tag_name").GetString()!.TrimStart('v');
-    }
+    // Atom feed first (see UpdNet.LatestTagAsync): api.github.com is rate limited per IP and made every
+    // component show "Couldn't check" once the hourly quota was spent.
+    private static Task<string> GhLatestTag(string repo, CancellationToken ct) => UpdNet.LatestTagAsync(repo, ct);
 
     private static Task<string> LatestAsync(Kind k, CancellationToken ct) => k switch
     {

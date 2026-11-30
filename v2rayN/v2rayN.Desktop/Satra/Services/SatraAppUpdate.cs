@@ -39,24 +39,35 @@ public static class SatraAppUpdate
     {
         try
         {
-            using var doc = JsonDocument.Parse(await UpdNet.GetStringAsync($"https://api.github.com/repos/{GitHubRepo}/releases/latest", ct));
-            var root = doc.RootElement;
-            var ver = (root.GetProperty("tag_name").GetString() ?? "").TrimStart('v');
+            var ver = await UpdNet.LatestTagAsync(GitHubRepo, ct);
+            if (ver.Length == 0) return new(false, null, null, null, null);
             if (!IsNewer(ver, Identity.Version)) return new(false, ver, ver, null, null);
             var want = WantedAsset(ver);
-            foreach (var a in root.GetProperty("assets").EnumerateArray())
-            {
-                if (a.GetProperty("name").GetString() != want) continue;
-                string? sha = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String && d.GetString()!.StartsWith("sha256:") ? d.GetString()![7..] : null;
-                return new(true, ver, ver, a.GetProperty("browser_download_url").GetString(), want, sha);
-            }
-            return new(false, ver, ver, null, null);
+            if (want == null) return new(false, ver, ver, null, null);
+            var url = $"https://github.com/{GitHubRepo}/releases/download/v{ver}/{want}";
+            return new(true, ver, ver, url, want, await ReleaseShaAsync(ver, want, ct));
         }
         catch (Exception ex)
         {
             Logging.SaveLog("SatraAppUpdate", ex);
             return new(false, null, null, null, null);
         }
+    }
+
+    /// <summary>SHA-256 for one asset, read from the SHA256SUMS the release job publishes (tiny file).</summary>
+    private static async Task<string?> ReleaseShaAsync(string ver, string asset, CancellationToken ct)
+    {
+        try
+        {
+            var sums = await UpdNet.GetStringAsync($"https://github.com/{GitHubRepo}/releases/download/v{ver}/SHA256SUMS", ct);
+            foreach (var line in sums.Split('\n'))
+            {
+                var p = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length == 2 && p[1].TrimStart('*').Trim() == asset) return p[0];
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { Logging.SaveLog("satra sha sums", ex); }
+        return null;
     }
 
     private static async Task<CheckResult> CheckHubAsync(CancellationToken ct)

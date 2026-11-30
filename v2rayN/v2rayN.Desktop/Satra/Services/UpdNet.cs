@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using System.Xml.Linq;
 
 namespace v2rayN.Desktop.Satra.Services;
 
@@ -77,6 +79,30 @@ public static class UpdNet
 
     // GitHub first; the Hub mirror is only a fallback (the Hub may be gone).
     private static string[] Candidates(string url) => HubMirror(url) is { } m ? [url, m] : [url];
+
+    /// <summary>
+    /// Newest release tag of a GitHub repo (without the leading "v").
+    /// Reads the releases atom feed first: it is served by github.com (not api.github.com), needs no
+    /// token and is not subject to the 60 requests/hour per-IP REST limit that made every update check
+    /// show "Couldn't check" once that quota was spent. The REST API is only a fallback.
+    /// </summary>
+    public static async Task<string> LatestTagAsync(string repo, CancellationToken ct = default)
+    {
+        try
+        {
+            var xml = await GetStringAsync($"https://github.com/{repo}/releases.atom", ct);
+            var doc = XDocument.Parse(xml);
+            var entry = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "entry");
+            var id = entry?.Elements().FirstOrDefault(e => e.Name.LocalName == "id")?.Value ?? "";
+            var tag = id[(id.LastIndexOf('/') + 1)..].Trim();
+            if (tag.StartsWith('v')) tag = tag[1..];
+            if (tag.Length > 0) return tag;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { Logging.SaveLog("gh atom " + repo, ex); }
+
+        using var jd = JsonDocument.Parse(await GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", ct));
+        return (jd.RootElement.GetProperty("tag_name").GetString() ?? "").TrimStart('v');
+    }
 
     public static async Task<string> GetStringAsync(string url, CancellationToken ct = default)
     {
