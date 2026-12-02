@@ -1,4 +1,4 @@
-namespace ServiceLib.Manager;
+﻿namespace ServiceLib.Manager;
 
 public sealed class AppManager
 {
@@ -126,6 +126,8 @@ public sealed class AppManager
             Logging.SaveLog("AppExitAsync Begin");
 
             await SysProxyHandler.UpdateSysProxy(_config, true);
+            // the proxy is off, so the crash guard must not fire anything on its way out
+            await ServiceLib.Satra.TunHelper.DisarmProxyGuardAsync();
             // SatraN: never come back "connected" on next launch – nothing is active until the user presses On
             _config.SystemProxyItem.SysProxyType = ESysProxyType.ForcedClear;
             _config.TunModeItem.EnableTun = false;

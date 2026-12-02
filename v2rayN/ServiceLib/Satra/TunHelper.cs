@@ -185,6 +185,49 @@ public static class TunHelper
         catch (Exception ex) { s.Dispose(); return (false, ex.Message); }
     }
 
+    // ---------------- system-proxy crash guard ----------------
+    private static Stream? _guard;
+
+    /// <summary>
+    /// Ask the helper to watch a system-proxy session: the guard pipe stays open while the OS proxy is on, and if
+    /// this process dies the helper clears any loaded user's proxy pointing at <paramref name="port"/>. Best effort —
+    /// without the helper (or on non-Windows) the proxy is still cleared at the next start-up.
+    /// </summary>
+    public static async Task<bool> ArmProxyGuardAsync(int port)
+    {
+        await DisarmProxyGuardAsync();
+        if (port <= 0) return false;
+        var s = Connect(800);
+        if (s == null) return false;
+        try
+        {
+            var rd = new StreamReader(s, leaveOpen: true);
+            var r = await Call(s, rd, new JsonObject { ["op"] = "proxyguard", ["port"] = port }, 2000);
+            if ((bool?)r?["ok"] != true) { s.Dispose(); return false; }
+            _guard = s;
+            // hold the session open; a null read means the helper let go (restart), nothing to do here
+            _ = Task.Run(async () => { try { while (await rd.ReadLineAsync() != null) { } } catch { } });
+            return true;
+        }
+        catch { try { s.Dispose(); } catch { } return false; }
+    }
+
+    /// <summary>Clean release: the OS proxy is already cleared, so the helper must not clear anything on exit.</summary>
+    public static async Task DisarmProxyGuardAsync()
+    {
+        var s = Interlocked.Exchange(ref _guard, null);
+        if (s == null) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(1000);
+            await s.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{\"op\":\"proxyguard\",\"port\":0}\n"), cts.Token);
+            await s.FlushAsync(cts.Token);
+            await Task.Delay(50);
+        }
+        catch { }
+        try { s.Dispose(); } catch { }
+    }
+
     public static bool Active => _session != null;
     private static Task? _monitor;
     /// <summary>Raised when the helper ended the session on its own (helper restarted, core died); TUN is already torn down.</summary>
@@ -268,6 +311,7 @@ public static class TunHelper
     public static int RunServer(CancellationToken stop)
     {
         Directory.CreateDirectory(RunDir);
+        ProxyGuard.Log = Log;
         Cleanup();
         stop.Register(() => { StopCore().Wait(); });
         try
@@ -313,9 +357,12 @@ public static class TunHelper
         }
     }
 
+    private static Stream? _guardOwner;
+
     private static async Task Session(Stream s, string who)
     {
         var owns = false;
+        var guardPort = 0;
         try
         {
             using var rd = new StreamReader(s, leaveOpen: true);
@@ -342,6 +389,14 @@ public static class TunHelper
                             resp = new JsonObject { ["ok"] = true };
                             Log($"{who} stop");
                             break;
+                        case "proxyguard":
+                            // system proxy armed on this session: if this pipe dies with the app, clear the OS proxy
+                            var gp = (int?)req?["port"] ?? 0;
+                            guardPort = gp > 0 ? gp : 0;
+                            if (guardPort > 0) _guardOwner = s;
+                            resp = new JsonObject { ["ok"] = true };
+                            Log($"{who} proxy guard -> {(guardPort > 0 ? "armed on " + guardPort : "disarmed")}");
+                            break;
                         default: resp = new JsonObject { ["ok"] = false, ["err"] = "unknown op" }; break;
                     }
                 }
@@ -355,6 +410,13 @@ public static class TunHelper
         {
             // client went away (disconnect, crash, kill): never leave the network broken
             if (owns && ReferenceEquals(_owner, s)) { _owner = null; Log($"{who} gone -> teardown"); await StopCore(); }
+            // system proxy left on by a dead app: point the users back to a direct connection (TUN has its own teardown)
+            if (guardPort > 0 && ReferenceEquals(_guardOwner, s))
+            {
+                _guardOwner = null;
+                var n = ProxyGuard.Clear(guardPort);
+                Log($"{who} gone with system proxy on -> cleared {n} profile(s)");
+            }
             s.Dispose();
         }
     }

@@ -1,4 +1,4 @@
-using System.Net.NetworkInformation;
+﻿using System.Net.NetworkInformation;
 
 namespace v2rayN.Desktop.Satra.Services;
 
@@ -80,23 +80,72 @@ public class SatraCore : ReactiveObject
         await ConnectAsync(pick: false);
     }
 
-    /// <summary>Switch how traffic reaches the core (ports / system proxy / TUN). Off -> turns on in that mode.</summary>
-    /// <summary>v1.9 state model: picking a mode only selects it. Nothing connects until the user presses the
-    /// power button (only the 'Start with the app' Ports auto-start on launch connects by itself). If something is
-    /// running in another mode it is stopped cleanly, so the OS never keeps a proxy/tunnel the user did not ask for.</summary>
+    /// <summary>Switch how traffic reaches the core (ports / system proxy / TUN). Off -> selects only (nothing
+    /// connects until the power button, except the 'Start with the app' Ports auto-start). Connected -> the VPN
+    /// stays on: Ports&lt;-&gt;System proxy share one running core and only flip the OS proxy (no reconnect, no
+    /// dropped traffic); anything involving the tunnel is a single automatic down/up and ends connected again.</summary>
     public async Task SetModeAsync(string mode)
     {
         if (!ConnModes.IsValid(mode)) return;
         var was = SatraState.I.Mode;
         if (was == mode) return;
+        var seq = ++_modeSeq;
         SatraState.I.Mode = mode;
         // Fortress needs the whole system; outside TUN it steps down to Secure (closest protection that still applies)
         if (!ServiceLib.Satra.ProfileModes.Available(SatraState.I.Profile, mode == ConnModes.Tun)) SatraState.I.Profile = ServiceLib.Satra.ProfileModes.Secure;
         SatraState.Save();
+
+        // routed already: never leave the user on "off" because they changed how the same tunnel is exposed
+        if (Phase == ConnPhase.On && ConnModes.CanSwitchLive(was, mode))
+        {
+            Logging.SaveLog($"Satra mode {was} -> {mode} (live: core kept, OS proxy flipped)");
+            _ = ApplyLiveProxyAsync(mode, seq);
+            Changed?.Invoke();
+            return;
+        }
+        if (Phase is ConnPhase.On or ConnPhase.Connecting or ConnPhase.Failed or ConnPhase.Disconnecting)
+        {
+            Logging.SaveLog($"Satra mode {was} -> {mode} (automatic reconnect)");
+            ModeAwaitingConnect = false;
+            await DisconnectAsync();
+            if (seq != _modeSeq) return; // another mode pick superseded this one
+            // a short pause lets the helper release the tunnel before the core starts again in the new mode
+            await Task.Delay(650);
+            if (seq != _modeSeq) return;
+            await ConnectAsync(pick: false);
+            return;
+        }
         Logging.SaveLog($"Satra mode {was} -> {mode} (selected, waiting for connect)");
-        if (Phase is ConnPhase.On or ConnPhase.Connecting or ConnPhase.Failed) await DisconnectAsync();
         ModeAwaitingConnect = true;
         Changed?.Invoke();
+    }
+
+    /// <summary>Bumped on every mode pick so an in-flight automatic reconnect never fights a newer choice.</summary>
+    private int _modeSeq;
+
+    /// <summary>Ports &lt;-&gt; system proxy while connected: the core keeps running, only the OS proxy setting
+    /// changes. The session, speed counters and the tunnel itself are untouched.</summary>
+    private async Task ApplyLiveProxyAsync(string mode, int seq)
+    {
+        try
+        {
+            var want = mode == ConnModes.SystemProxy ? ESysProxyType.ForcedChange : ESysProxyType.ForcedClear;
+            _socksOn = mode == ConnModes.Ports;
+            if (want == ESysProxyType.ForcedChange) await ServiceLib.Satra.TunHelper.ArmProxyGuardAsync(AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
+            else await ServiceLib.Satra.TunHelper.DisarmProxyGuardAsync();
+            Status.SystemProxySelected = (int)want;
+            // wait until the OS proxy is really applied (the setter runs async through SetListenerType)
+            for (var i = 0; i < 25 && seq == _modeSeq; i++)
+            {
+                if (Cfg.SystemProxyItem.SysProxyType == want) break;
+                await Task.Delay(200);
+            }
+            if (seq != _modeSeq) return;
+            if (Phase != ConnPhase.On) return; // something else interrupted meanwhile
+            Set(ConnPhase.On);
+            Changed?.Invoke();
+        }
+        catch (Exception ex) { Logging.SaveLog("satra live mode", ex); }
     }
 
     /// <summary>Pick a connection profile (Normal/Game/Secure/...). Never connects by itself; when already connected
@@ -281,6 +330,8 @@ public class SatraCore : ReactiveObject
                 default:
                     if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false);
                     Status.SystemProxySelected = (int)ESysProxyType.ForcedChange;
+                    // crash safety: the helper clears the OS proxy if this process dies while it is set
+                    await ServiceLib.Satra.TunHelper.ArmProxyGuardAsync(AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
                     break;
             }
             // Wait until the chosen mode is actually engaged (core reload is async)
@@ -348,6 +399,7 @@ public class SatraCore : ReactiveObject
             }
             else
             {
+                await ServiceLib.Satra.TunHelper.DisarmProxyGuardAsync();
                 Status.SystemProxySelected = (int)ESysProxyType.ForcedClear;
                 if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false, reload: false);
                 _socksOn = false;
@@ -463,15 +515,19 @@ public class SatraCore : ReactiveObject
         // any disconnect that is not followed by a connect (tray, kill switch, Off button) counts as "stay off":
         // picking another server afterwards must not quietly turn Ports-only back on
         _userOff = true;
-        _connGen++;
+        var gen = ++_connGen;
         Set(ConnPhase.Disconnecting);
         _socksOn = false;
         // CoreStop below is the cleanup; a published reload would start the core again right after it stopped.
         if (Cfg.TunModeItem.EnableTun) await Status.ApplyTunModeAsync(false, reload: false);
+        await ServiceLib.Satra.TunHelper.DisarmProxyGuardAsync(); // clean clear: the guard must not fire later
         Status.SystemProxySelected = (int)ESysProxyType.ForcedClear;
         await Task.Delay(450);
+        // a newer connect (e.g. an automatic mode switch) owns the state now: do not stop the core it just started
+        if (gen != _connGen) return;
         // OFF means OFF in every mode: stop the core so no local port stays open and nothing runs in the background
         await CoreManager.Instance.CoreStop();
+        if (gen != _connGen) return;
         Since = null;
         Set(ConnPhase.Off);
     }

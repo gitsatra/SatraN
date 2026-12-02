@@ -1,4 +1,4 @@
-using ServiceLib.Handler.Fmt;
+﻿using ServiceLib.Handler.Fmt;
 using System.Text.Json;
 using Avalonia.Media.Imaging;
 using v2rayN.Desktop.Satra.Pages;
@@ -146,6 +146,7 @@ public static class DevDriver
             case "hide": HostWindow()?.ShowHideWindow(false); break;
             case "show": HostWindow()?.ShowHideWindow(true); break;
             case "close": HostWindow()?.Close(); break;
+            case "quit": _ = AppManager.Instance.AppExitAsync(true); break;
             case "win":
                 var ww = SatraShell.I.Window;
                 if (arg == "min") ww.WindowState = WindowState.Minimized;
