@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace v2rayN.Desktop.Satra.Services;
@@ -77,6 +77,10 @@ public class SatraState
     public string PingChoice { get; set; } = "";
     /// <summary>Start the core on the selected config when the app opens (ports ready without pressing Connect).</summary>
     public bool AutoStart { get; set; } = true;
+    /// <summary>If the active server stops answering while connected, switch to the next best one automatically.</summary>
+    public bool AutoFailover { get; set; } = true;
+    /// <summary>Whole-device mode: answer DNS with fake IPs (fakeip) so the exit resolves the real domain (like Hiddify).</summary>
+    public bool FakeDns { get; set; } = true;
     public bool SmartRouting { get; set; } = true;
     public bool KillSwitch { get; set; }
     public List<string> ViaVpn { get; set; } = [];

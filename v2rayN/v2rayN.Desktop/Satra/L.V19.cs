@@ -1,4 +1,4 @@
-namespace v2rayN.Desktop.Satra;
+﻿namespace v2rayN.Desktop.Satra;
 
 /// <summary>v1.9 strings (modes from MODES-SPEC.md, power switch, ping notice, logs, security, usage, advanced).</summary>
 public static partial class L
@@ -38,6 +38,13 @@ public static partial class L
         ["md_tun6"] = ("IPv6", "IPv6", "IPv6"),
         ["md_strict"] = ("Strict route (no bypass)", "مسیر سخت‌گیرانه (بدون دور زدن)", "Строгий маршрут"),
         ["md_ads"] = ("Ad blocking", "مسدودسازی تبلیغات", "Блокировка рекламы"),
+        ["auto_failover"] = ("Auto switch server", "تغییر خودکار سرور", "Автосмена сервера"),
+        ["auto_failover_d"] = ("If the current server stops answering, switch to the next fastest one without turning the VPN off", "اگر سرور فعلی جواب نداد، بدون خاموش شدن VPN به سرور سریع بعدی برو", "Если сервер перестал отвечать, переключиться на следующий быстрый без отключения VPN"),
+        ["fake_dns"] = ("Fake DNS (whole device)", "DNS ساختگی (کل دستگاه)", "Fake DNS (всё устройство)"),
+        ["fake_dns_d"] = ("Resolve names at the exit; no poisoned local answers, faster first connection (applies on the next connect)", "نام‌ها در خروجی حل می‌شوند؛ بدون پاسخ آلوده محلی و اتصال اول سریع‌تر (در اتصال بعدی اعمال می‌شود)", "Имена разрешаются на выходе: без подмены ответов локально, первое подключение быстрее (со следующего подключения)"),
+        ["auto_secured"] = ("Connection was blocked: switched to Secure (TLS fragment, uTLS, DoH)", "اتصال فیلتر شده بود: به حالت Secure سوییچ شد (Fragment، uTLS، DoH)", "Соединение блокировалось: включён Secure (fragment, uTLS, DoH)"),
+        ["failover_switch"] = ("Server stopped answering — switched to {0}", "سرور جواب نداد — به {0} سوییچ شد", "Сервер не отвечает — переключено на {0}"),
+        ["failover_none"] = ("Server stopped answering and no alternative is reachable", "سرور جواب نداد و جایگزینی در دسترس نیست", "Сервер не отвечает, альтернативы недоступны"),
         ["why_game_mux"] = ("Each game connection gets its own lane, so one busy stream can't hold up your game packets.", "هر اتصال بازی مسیر جدای خودش را دارد و یک جریان شلوغ بسته‌های بازی را معطل نمی‌کند.", "У каждого соединения игры своя полоса, занятый поток не задерживает игровые пакеты."),
         ["why_game_sniff"] = ("Domain routing keeps working without rewriting the game server's address.", "مسیریابی دامنه کار می‌کند بی‌آنکه آدرس سرور بازی بازنویسی شود.", "Маршрутизация по доменам работает без подмены адреса игрового сервера."),
         ["why_game_dstrat"] = ("No extra DNS lookup before routing, saving a round trip on each new connection.", "قبل از مسیریابی DNS اضافه‌ای انجام نمی‌شود و یک رفت‌وبرگشت در هر اتصال کم می‌شود.", "Без лишнего DNS-запроса перед маршрутизацией — на один круг меньше."),

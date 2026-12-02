@@ -1,4 +1,4 @@
-using Avalonia.Layout;
+﻿using Avalonia.Layout;
 using v2rayN.Desktop.Satra.Services;
 
 namespace v2rayN.Desktop.Satra.Pages;
@@ -142,7 +142,9 @@ public class SettingsPage : IPage
                     _ = SatraCore.I.ApplyLocalLimitsAsync();
                     Refresh();
                 })),
-            Ui.ListRow(L.S("kill_switch"), L.S("kill_switch_d"), Ui.Switch(st.KillSwitch, v => { st.KillSwitch = v; SatraState.Save(); }))));
+            Ui.ListRow(L.S("kill_switch"), L.S("kill_switch_d"), Ui.Switch(st.KillSwitch, v => { st.KillSwitch = v; SatraState.Save(); })),
+            Ui.ListRow(L.S("auto_failover"), L.S("auto_failover_d"), Ui.Switch(st.AutoFailover, v => { st.AutoFailover = v; SatraState.Save(); }), glyph: "⇄"),
+            Ui.ListRow(L.S("fake_dns"), L.S("fake_dns_d"), Ui.Switch(st.FakeDns, v => { st.FakeDns = v; SatraState.Save(); }), glyph: "◈")));
 
         _body.Children.Add(Ui.Group(
             Ui.ListRow(L.S("smart"), L.S("smart_desc"), Ui.Switch(st.SmartConnect, v => { st.SmartConnect = v; SatraState.Save(); }), glyph: "⚡", glyphColor: P.Accent)));

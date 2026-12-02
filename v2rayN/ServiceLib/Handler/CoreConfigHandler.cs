@@ -1,4 +1,4 @@
-namespace ServiceLib.Handler;
+﻿namespace ServiceLib.Handler;
 
 /// <summary>
 /// Core configuration file processing class
@@ -10,6 +10,9 @@ public static class CoreConfigHandler
 
     /// <summary>Satra: active connection mode overlay (MODES-SPEC.md); null/normal = untouched output.</summary>
     public static Func<string?>? ModePref { get; set; }
+
+    /// <summary>Satra: whole-device fake-IP DNS (TUN only). Null/false = untouched output.</summary>
+    public static Func<bool>? FakeDnsPref { get; set; }
 
     private static readonly string _tag = "CoreConfigHandler";
 
@@ -47,6 +50,8 @@ public static class CoreConfigHandler
             var text = result.Data.ToString()!;
             if (node.ConfigType != EConfigType.Custom)
                 text = ServiceLib.Satra.ProfileModes.Apply(text, context.RunCoreType == ECoreType.sing_box, ModePref?.Invoke(), context.IsTunEnabled);
+            if (context.RunCoreType == ECoreType.sing_box && context.IsTunEnabled && FakeDnsPref?.Invoke() == true)
+                text = ServiceLib.Satra.FakeDns.Apply(text);
             await File.WriteAllTextAsync(fileName, Xr(text, context.RunCoreType));
         }
 

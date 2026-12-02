@@ -42,9 +42,42 @@ public class SatraCore : ReactiveObject
         AppEvents.DispatcherStatisticsRequested.AsObservable().ObserveOn(RxSchedulers.MainThreadScheduler).Subscribe(OnStats);
         // Ping/speed rows update themselves via SpeedTestUpdated; do not RaiseChanged (that rebuilds pages).
         CoreConfigHandler.MuxPref = n => SatraState.I.Mux.TryGetValue(Pages.ServersPage.Key(n), out var v) ? v : null;
-        CoreConfigHandler.ModePref = () => ServiceLib.Satra.ProfileModes.Normalize(SatraState.I.Profile);
+        // Hiddify-style baseline: never connect with Xray's default Go TLS fingerprint when the user left it empty
+        if (Cfg.CoreBasicItem.DefFingerprint.IsNullOrEmpty())
+        {
+            Cfg.CoreBasicItem.DefFingerprint = "chrome";
+            _ = ConfigHandler.SaveConfig(Cfg);
+        }
+        CoreConfigHandler.ModePref = () => _adaptProfile ?? ServiceLib.Satra.ProfileModes.Normalize(SatraState.I.Profile);
+        CoreConfigHandler.FakeDnsPref = () => SatraState.I.FakeDns;
         CoreManager.StartGate = () => Phase is ConnPhase.Connecting or ConnPhase.On;
-        CoreManager.TunFailed = e => Avalonia.Threading.Dispatcher.UIThread.Post(async () => { Logging.SaveLog("TUN failed -> disconnect (network left intact): " + e); if (Phase is not (ConnPhase.Connecting or ConnPhase.On)) return; await DisconnectAsync(); Toast?.Invoke(L.S("tun_failed")); Set(ConnPhase.Failed); });
+        CoreManager.TunFailed = e => Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+        {
+            Logging.SaveLog("TUN failed (network left intact): " + e);
+            if (Phase is not (ConnPhase.Connecting or ConnPhase.On)) return;
+            // Behind an active filter the first server often cannot complete the TUN probe at all: try the next
+            // best config once or twice before giving up, instead of parking the user on "Failed".
+            var current = Active?.IndexId;
+            if (SatraState.I.AutoFailover && Profiles.ProfileItems.Count > 1 && _tunFailovers < 2)
+            {
+                _tunFailovers++;
+                await DisconnectAsync();
+                var best = await SmartPickAsync(quiet: true);
+                if (best != null && best.IndexId != current)
+                {
+                    Logging.SaveLog($"satra: TUN failed, failing over to {best.Remarks}");
+                    Toast?.Invoke(L.F("failover_switch", best.Remarks));
+                    await ConnectAsync(pick: false);
+                    return;
+                }
+                Toast?.Invoke(L.S("tun_failed"));
+                Set(ConnPhase.Failed);
+                return;
+            }
+            await DisconnectAsync();
+            Toast?.Invoke(L.S("tun_failed"));
+            Set(ConnPhase.Failed);
+        });
         ServiceLib.Satra.TunHelper.SessionLost = () => Avalonia.Threading.Dispatcher.UIThread.Post(async () => { if (Phase != ConnPhase.On) return; Logging.SaveLog("TUN helper session lost -> reconnect"); await DisconnectAsync(); await Task.Delay(2500); await ConnectAsync(); });
         try { foreach (var f in Directory.EnumerateFiles(Utils.GetBinConfigPath(), "configTest*.json")) if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddMinutes(-10)) File.Delete(f); } catch { }
         DispatcherTimer.Run(() => { Tick(); return true; }, TimeSpan.FromSeconds(1));
@@ -123,6 +156,11 @@ public class SatraCore : ReactiveObject
     /// <summary>Bumped on every mode pick so an in-flight automatic reconnect never fights a newer choice.</summary>
     private int _modeSeq;
 
+    /// <summary>Temporary Secure overlay the auto-retry ladder uses when a connection fails (promoted on success).</summary>
+    private string? _adaptProfile;
+    /// <summary>Automatic server failovers since the last good connection (TUN probe failures and dead exits).</summary>
+    private int _tunFailovers;
+
     /// <summary>Ports &lt;-&gt; system proxy while connected: the core keeps running, only the OS proxy setting
     /// changes. The session, speed counters and the tunnel itself are untouched.</summary>
     private async Task ApplyLiveProxyAsync(string mode, int seq)
@@ -155,6 +193,7 @@ public class SatraCore : ReactiveObject
         id = ServiceLib.Satra.ProfileModes.Normalize(id);
         if (!ServiceLib.Satra.ProfileModes.Available(id, SatraState.I.Mode == ConnModes.Tun)) return false;
         if (SatraState.I.Profile == id) return true;
+        _adaptProfile = null;
         SatraState.I.Profile = id;
         SatraState.Save();
         Logging.SaveLog($"Satra profile -> {id}");
@@ -237,6 +276,7 @@ public class SatraCore : ReactiveObject
         if (Phase == ConnPhase.On) SatraState.I.Today().Seconds++;
         if (++_ticks % 30 == 0 && Phase == ConnPhase.On) SatraState.Save(); // nothing changes while Off
         if (_ticks % 5 == 0) { _ = WatchCoreAsync(); if (Phase == ConnPhase.On) _ = UsageHistory.PollAsync(); }
+        if (_ticks % 15 == 7 && Phase == ConnPhase.On) _ = FailoverWatchAsync();
         Ticked?.Invoke();
     }
 
@@ -266,6 +306,58 @@ public class SatraCore : ReactiveObject
         }
         catch (Exception ex) { Logging.SaveLog("satra watch", ex); }
         finally { _watching = false; }
+    }
+
+    private bool _failoverBusy;
+    private int _failCount;
+
+    /// <summary>
+    /// Hiddify-style live failover: while connected, ask the exit for a 204 every ~20 s. Two misses in a row
+    /// (server blocked/down) and the app pings the list and switches to the best config without turning the
+    /// VPN off. Never fights a manual switch and never runs during the first minute of a session.
+    /// </summary>
+    private async Task FailoverWatchAsync()
+    {
+        if (!SatraState.I.AutoFailover || _failoverBusy || Phase != ConnPhase.On) return;
+        if (Since is { } since && (DateTime.Now - since).TotalSeconds < 45) return;
+        if (Profiles.ProfileItems.Count < 2) return;
+        if (!CoreManager.Instance.CoreRunning) return;
+        _failoverBusy = true;
+        try
+        {
+            var gen = _connGen;
+            var alive = await ProxyAliveAsync(AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
+            if (gen != _connGen || Phase != ConnPhase.On) return;
+            if (alive) { _failCount = 0; return; }
+            if (++_failCount < 2) return;
+            _failCount = 0;
+            Logging.SaveLog("satra failover: active server stopped answering, picking the next best");
+            var best = await SmartPickAsync(quiet: true);
+            if (gen != _connGen || Phase != ConnPhase.On) return;
+            if (best == null || best.IndexId == Active?.IndexId) { Toast?.Invoke(L.S("failover_none")); return; }
+            Logging.SaveLog($"satra failover -> {best.Remarks}");
+            Toast?.Invoke(L.F("failover_switch", best.Remarks));
+            await UseAsync(best);
+        }
+        catch (Exception ex) { Logging.SaveLog("satra failover", ex); }
+        finally { _failoverBusy = false; }
+    }
+
+    /// <summary>Cheap end-to-end check through the running core (a real request, not a ping).</summary>
+    private static async Task<bool> ProxyAliveAsync(int port)
+    {
+        try
+        {
+            using var h = new HttpClient(new System.Net.Http.SocketsHttpHandler
+            {
+                Proxy = new System.Net.WebProxy($"http://127.0.0.1:{port}"),
+                UseProxy = true,
+                ConnectTimeout = TimeSpan.FromSeconds(4),
+            }) { Timeout = TimeSpan.FromSeconds(7) };
+            using var r = await h.GetAsync("http://www.gstatic.com/generate_204");
+            return (int)r.StatusCode < 500;
+        }
+        catch { return false; }
     }
 
     private bool _userOff;
@@ -390,7 +482,18 @@ public class SatraCore : ReactiveObject
             if (gen != _connGen) return; // cancelled during the availability test: DisconnectAsync owns cleanup
             if (ok)
             {
+                if (_adaptProfile != null)
+                {
+                    // the plain attempt failed and the anti-filter overlay made it work: keep it, visibly
+                    SatraState.I.Profile = _adaptProfile;
+                    SatraState.Save();
+                    _adaptProfile = null;
+                    _modeRetries = 0;
+                    Toast?.Invoke(L.S("auto_secured"));
+                }
                 _modeRetries = 0;
+                _tunFailovers = 0;
+                _failCount = 0;
                 ServerSilent = false;
                 SessionUp = SessionDown = 0;
                 Since = DateTime.Now;
@@ -413,10 +516,26 @@ public class SatraCore : ReactiveObject
                     Logging.SaveLog($"satra: mode {SatraState.I.Mode} did not engage, retrying once");
                     Set(ConnPhase.Off);
                     await Task.Delay(1500);
-                    if (gen != _connGen) return;
+                    if (gen != _connGen) { _adaptProfile = null; return; }
                     await ConnectAsync(pick: false);
                     return;
                 }
+                // Adaptive ladder (Hiddify-style): same server, with the anti-filter overlay
+                // (DoH DNS, uTLS chrome fingerprint, TLS-hello fragmentation, IPv4-only answers).
+                var prof = ServiceLib.Satra.ProfileModes.Normalize(SatraState.I.Profile);
+                if (gen == _connGen && _adaptProfile == null && prof != ServiceLib.Satra.ProfileModes.Secure
+                    && ServiceLib.Satra.ProfileModes.Available(ServiceLib.Satra.ProfileModes.Secure, SatraState.I.Mode == ConnModes.Tun))
+                {
+                    _adaptProfile = ServiceLib.Satra.ProfileModes.Secure;
+                    _modeRetries = 0;
+                    Logging.SaveLog("satra: connect failed, retrying with the Secure overlay (fragment + uTLS + DoH)");
+                    Set(ConnPhase.Off);
+                    await Task.Delay(900);
+                    if (gen != _connGen) { _adaptProfile = null; return; }
+                    await ConnectAsync(pick: false);
+                    return;
+                }
+                _adaptProfile = null;
                 _modeRetries = 0;
                 if (LastError != null) Toast?.Invoke(LastError);
                 Set(ConnPhase.Failed);
@@ -515,6 +634,7 @@ public class SatraCore : ReactiveObject
         // any disconnect that is not followed by a connect (tray, kill switch, Off button) counts as "stay off":
         // picking another server afterwards must not quietly turn Ports-only back on
         _userOff = true;
+        _adaptProfile = null;
         var gen = ++_connGen;
         Set(ConnPhase.Disconnecting);
         _socksOn = false;
@@ -559,6 +679,7 @@ public class SatraCore : ReactiveObject
 
     public async Task UseAsync(ProfileItemModel p)
     {
+        _failCount = 0;
         if (Phase == ConnPhase.On) await Profiles.SetDefaultServer(p.IndexId); // live: v2rayN reloads the core on the new server
         else
         {

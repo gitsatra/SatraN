@@ -1,4 +1,4 @@
-using ServiceLib.Handler.Fmt;
+﻿using ServiceLib.Handler.Fmt;
 using System.Text.Json.Nodes;
 using Avalonia.Layout;
 using Avalonia.Media.Imaging;
@@ -153,7 +153,7 @@ public static class ServerEditor
                 if (sec != "none")
                 {
                     adv.Children.Add(Two(Field("SNI", "sni", "example.com"), Pick("Fingerprint", "fp", Fps)));
-                    if (sec == "tls") { adv.Children.Add(Field("ALPN", "alpn", "h2,http/1.1")); adv.Children.Add(Check(L.S("ed_insecure"), "insecure")); }
+                    if (sec == "tls") { adv.Children.Add(Field("ALPN", "alpn", "h2,http/1.1")); adv.Children.Add(Field("ECH (config or URL)", "ech")); adv.Children.Add(Check(L.S("ed_insecure"), "insecure")); }
                     if (sec == "reality")
                     {
                         adv.Children.Add(Field("Public key (pbk)", "pbk"));
@@ -239,7 +239,7 @@ public static class ServerEditor
             else if (net == "grpc") { Add("serviceName", G("path")); Add("mode", G("mode")); }
             else { Add("host", G("host")); Add("path", G("path")); if (net == "xhttp") Add("mode", G("mode")); }
             if (sec != "none") { Add("sni", G("sni")); Add("fp", G("fp")); }
-            if (sec == "tls") { Add("alpn", G("alpn")); if (G("insecure") == "1") { Add("allowInsecure", "1"); Add("insecure", "1"); } }
+            if (sec == "tls") { Add("alpn", G("alpn")); Add("ech", G("ech")); if (G("insecure") == "1") { Add("allowInsecure", "1"); Add("insecure", "1"); } }
             if (sec == "reality") { Add("pbk", G("pbk")); Add("sid", G("sid")); Add("spx", G("spx")); }
         }
         string Q() => q.Count > 0 ? "?" + string.Join("&", q) : "";
@@ -337,7 +337,7 @@ public static class ServerEditor
             v["sec"] = Qv("security") is { Length: > 0 } sec ? sec : "none";
             v["htype"] = Qv("headerType"); v["host"] = Qv("host");
             v["path"] = v["net"] == "grpc" ? Qv("serviceName") : v["net"] == "kcp" ? Qv("seed") : Qv("path");
-            v["mode"] = Qv("mode"); v["sni"] = Qv("sni"); v["fp"] = Qv("fp"); v["alpn"] = Qv("alpn");
+            v["mode"] = Qv("mode"); v["sni"] = Qv("sni"); v["fp"] = Qv("fp"); v["alpn"] = Qv("alpn"); v["ech"] = Qv("ech");
             v["pbk"] = Qv("pbk"); v["sid"] = Qv("sid"); v["spx"] = Qv("spx");
             if (Qv("allowInsecure") == "1" || Qv("insecure") == "1") v["insecure"] = "1";
         }
