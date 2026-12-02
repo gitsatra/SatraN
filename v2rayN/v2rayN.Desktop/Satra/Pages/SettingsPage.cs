@@ -32,7 +32,14 @@ public class SettingsPage : IPage
         split.Children.Add(sv);
         Grid.SetRow(split, 1);
         _root.Children.Add(split);
-        AutoUpdater.Changed += () => { if (_cat == "updates") Build(true); };
+        _onUpd = () => { if (_cat == "updates") Build(true); };
+        AutoUpdater.Changed += _onUpd;
+    }
+
+    private Action? _onUpd;
+    public void Dispose()
+    {
+        if (_onUpd != null) { try { AutoUpdater.Changed -= _onUpd; } catch { } _onUpd = null; }
     }
 
     public static Control Segmented(string[] labels, int selected, Action<int> pick)

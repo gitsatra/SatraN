@@ -162,4 +162,11 @@ public class LogsPage : IPage
     public static string Strip(string t) => Ts.Replace(t, "");
 
     public void Refresh() { }
+
+    public void Dispose()
+    {
+        _timer.Stop();
+        _rows.Clear();
+        if (ReferenceEquals(I, this)) I = null;
+    }
 }

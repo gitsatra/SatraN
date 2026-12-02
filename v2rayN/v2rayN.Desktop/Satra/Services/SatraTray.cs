@@ -1,17 +1,25 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
+using ServiceLib.Satra;
 
 namespace v2rayN.Desktop.Satra.Services;
 
-/// <summary>Live tray menu: status line, Connect/Disconnect that says what it will do, quick server switch, localized labels.
-/// Rebuilt only when something visible changed (no work while idle).</summary>
+/// <summary>Live tray menu: status line (state · mode · live speed), Connect/Disconnect, quick server switch,
+/// localized labels. The tray icon is recoloured by what the VPN is doing: orange off, purple ports/proxy,
+/// green whole device. Menu structure is rebuilt only when something visible changed; the status text and the
+/// icon are painted in place, so a 1 Hz speed update costs no allocations.</summary>
 public static class SatraTray
 {
     private static NativeMenu? _menu;
     private static TrayIcon? _icon;
     private static NativeMenuItem? _status, _toggle, _servers, _show, _add, _subs, _quit, _modes, _conn;
     private static string _sig = "";
+    private static string _iconKey = "";
+    private static double _up, _down;
+    private static WindowIcon? _icOff, _icProxy, _icTun;
 
     public static void Attach()
     {
@@ -33,11 +41,19 @@ public static class SatraTray
         _menu.Items.Insert(6, _conn);
         SatraCore.I.Changed += Refresh;
         SatraCore.I.Profiles.ProfileItems.CollectionChanged += (_, _) => Refresh();
+        SatraCore.I.Speed += OnSpeed;
         Refresh();
     }
 
     /// <summary>Re-label after a language switch.</summary>
     public static void Relocalize() { _sig = ""; Refresh(); }
+
+    private static void OnSpeed(double up, double down)
+    {
+        _up = up;
+        _down = down;
+        Dispatcher.UIThread.Post(PaintStatus);
+    }
 
     private static void Refresh() => Dispatcher.UIThread.Post(() =>
     {
@@ -81,17 +97,7 @@ public static class SatraTray
                 _conn.Menu.Items.Add(mi);
             }
         }
-        var phase = c.Phase switch
-        {
-            ConnPhase.On => L.S("connected"),
-            ConnPhase.Connecting => L.S("connecting"),
-            ConnPhase.Disconnecting => L.S("disconnecting"),
-            ConnPhase.Failed => L.S("failed"),
-            _ => L.S("disconnected"),
-        };
-        _status.Header = act != null ? $"{(c.Phase == ConnPhase.On ? "●" : "○")} {phase} · {act.Remarks}" : phase;
         _toggle.Header = c.Phase == ConnPhase.On ? L.S("tray_disconnect") : L.S("tray_connect");
-        _icon.ToolTipText = act != null ? $"SatraN · {phase} · {act.Remarks}" : $"SatraN · {phase}";
         _servers.Menu.Items.Clear();
         foreach (var p in list)
         {
@@ -108,8 +114,89 @@ public static class SatraTray
             };
             _servers.Menu.Items.Add(mi);
         }
+        _up = c.UpRate;
+        _down = c.DownRate;
+        ApplyIcon();
+        PaintStatus();
     });
+
+    /// <summary>Status line + tooltip only — no menu rebuild (runs on every stats tick).</summary>
+    private static void PaintStatus()
+    {
+        if (_status == null || _icon == null) return;
+        var c = SatraCore.I;
+        if (c == null) return;
+        var phase = c.Phase switch
+        {
+            ConnPhase.On => L.S("connected"),
+            ConnPhase.Connecting => L.S("connecting"),
+            ConnPhase.Disconnecting => L.S("disconnecting"),
+            ConnPhase.Failed => L.S("failed"),
+            _ => L.S("disconnected"),
+        };
+        var mode = L.S(ConnModes.Label(ConnModes.Normalize(SatraState.I.Mode)));
+        var act = c.Active;
+        var on = c.Phase == ConnPhase.On;
+        var head = on
+            ? $"● {phase} · {mode} · ↓ {Ui.Speed(_down)} ↑ {Ui.Speed(_up)}"
+            : act != null ? $"{statusMark(c.Phase)} {phase} · {mode}" : $"{statusMark(c.Phase)} {phase}";
+        if (_status.Header != head) _status.Header = head;
+        var tip = on
+            ? $"SatraN · {phase} · {mode} · ↓ {Ui.Speed(_down)} ↑ {Ui.Speed(_up)}" + (act != null ? $" · {act.Remarks}" : "")
+            : act != null ? $"SatraN · {phase} · {mode} · {act.Remarks}" : $"SatraN · {phase}";
+        if (_icon.ToolTipText != tip) _icon.ToolTipText = tip;
+        ApplyIcon();
+    }
+
+    private static string statusMark(ConnPhase p) => p is ConnPhase.Connecting or ConnPhase.Disconnecting ? "◌" : "○";
+
+    /// <summary>Off = orange, connected via ports/system proxy = purple, whole device = green.</summary>
+    private static void ApplyIcon()
+    {
+        if (_icon == null) return;
+        var key = SatraCore.I?.Phase == ConnPhase.On
+            ? (ConnModes.Normalize(SatraState.I.Mode) == ConnModes.Tun ? "tun" : "proxy")
+            : "off";
+        if (key == _iconKey) return;
+        var icon = key switch
+        {
+            "tun" => _icTun ??= Load("NotifyIconTun.ico"),
+            "proxy" => _icProxy ??= Load("NotifyIconProxy.ico"),
+            _ => _icOff ??= Load("NotifyIcon1.ico"),
+        };
+        if (icon == null) return;
+        _iconKey = key;
+        _icon.Icon = icon;
+    }
+
+    private static WindowIcon? Load(string name)
+    {
+        try
+        {
+            var file = Utils.GetPath(name);
+            if (File.Exists(file)) return new WindowIcon(file);
+        }
+        catch { }
+        try
+        {
+            using var bmp = new Bitmap(AssetLoader.Open(new Uri($"avares://SatraN/Assets/{name}")));
+            return new WindowIcon(bmp);
+        }
+        catch (Exception ex) { Logging.SaveLog("tray icon", ex); return null; }
+    }
 
     /// <summary>Headers for QA (DevDriver "tray").</summary>
     public static IEnumerable<string> Dump() => _menu?.Items.Select(i => i is NativeMenuItem m and not NativeMenuItemSeparator ? (m.Header ?? "") + (m.Menu != null ? $" [{m.Menu.Items.Count}]" : "") : "---") ?? [];
+
+    /// <summary>QA: which colour the tray icon currently has.</summary>
+    public static string IconKey => _iconKey;
+
+    /// <summary>QA: load every recoloured icon once and report which ones decoded.</summary>
+    public static string DevIcons()
+    {
+        var a = _icOff ??= Load("NotifyIcon1.ico");
+        var b = _icProxy ??= Load("NotifyIconProxy.ico");
+        var c = _icTun ??= Load("NotifyIconTun.ico");
+        return $"off={(a != null)} proxy={(b != null)} tun={(c != null)}";
+    }
 }

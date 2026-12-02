@@ -32,6 +32,10 @@ public static class DevDriver
 
     private static ProfileItemModel Nth(string n) => SatraCore.I.Profiles.ProfileItems[int.Parse(n)];
 
+    private static v2rayN.Desktop.Views.MainWindow? HostWindow() =>
+        Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d
+            ? d.MainWindow as v2rayN.Desktop.Views.MainWindow : null;
+
     private static async Task Run(string dir, string c, string arg)
     {
         switch (c)
@@ -132,6 +136,16 @@ public static class DevDriver
             case "dedup": await ServersPage.Dedup(); break;
             case "dumpall": File.WriteAllLines(Path.Combine(dir, "servers.txt"), SatraCore.I.Profiles.ProfileItems.Select(p => $"{p.ConfigType} {p.Remarks} {p.Address}:{p.Port}")); break;
             case "tray": File.WriteAllLines(Path.Combine(dir, "tray.txt"), SatraTray.Dump()); break;
+            case "icon": File.AppendAllText(Path.Combine(dir, "icon.txt"), $"{DateTime.Now:HH:mm:ss} {SatraCore.I.Phase} {SatraState.I.Mode} tray={SatraTray.IconKey}\n"); break;
+            case "icons": File.AppendAllText(Path.Combine(dir, "icon.txt"), $"{DateTime.Now:HH:mm:ss} load {SatraTray.DevIcons()}\n"); break;
+            case "mem":
+                using (var proc = System.Diagnostics.Process.GetCurrentProcess())
+                    File.AppendAllText(Path.Combine(dir, "mem.txt"),
+                        $"{DateTime.Now:HH:mm:ss} phase={SatraCore.I.Phase} ws={proc.WorkingSet64 / 1048576.0:0.0} priv={proc.PrivateMemorySize64 / 1048576.0:0.0} heap={GC.GetTotalMemory(false) / 1048576.0:0.0} thr={proc.Threads.Count} hnd={proc.HandleCount} ui={(SatraShell.I is null ? "released" : "open")}\n");
+                break;
+            case "hide": HostWindow()?.ShowHideWindow(false); break;
+            case "show": HostWindow()?.ShowHideWindow(true); break;
+            case "close": HostWindow()?.Close(); break;
             case "win":
                 var ww = SatraShell.I.Window;
                 if (arg == "min") ww.WindowState = WindowState.Minimized;

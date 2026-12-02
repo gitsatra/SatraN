@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using Avalonia.Controls.Notifications;
+using Avalonia.Threading;
 using DialogHostAvalonia;
 using v2rayN.Desktop.Base;
 using v2rayN.Desktop.Common;
@@ -13,6 +15,8 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
     private static Config _config;
     private readonly WindowNotificationManager? _manager;
     private bool _blCloseByUser = false;
+    private bool _booted;
+    private string _lastPage = "home";
 
     public MainWindow()
     {
@@ -25,13 +29,15 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
 
         this.WhenActivated(disposables =>
         {
-            if (host.Content == null && ViewModel != null)
+            if (!_booted && ViewModel != null)
             {
+                _booted = true;
                 SatraState.Load();
                 Identity.Apply();
                 _ = Hardening.ApplyAsync();
                 _ = new SatraCore(ViewModel);
                 host.Content = new SatraShell(this);
+                if (!IsVisible) ReleaseShell(); // started hidden (start-to-tray): do not keep a UI nobody can see
                 DevDriver.Start();
                 AutoUpdater.Start();
                 SatraTray.Attach();
@@ -45,6 +51,10 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
                             await SatraCore.I.ConnectAsync();
                     });
                 }
+            }
+            else if (_booted)
+            {
+                EnsureShell();
             }
 
             ViewModel.ReadTextFromClipboardInteraction.RegisterHandler(async interaction =>
@@ -265,6 +275,7 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
                     : !AppManager.Instance.ShowInTaskbar);
         if (bl)
         {
+            EnsureShell();
             Show();
             if (WindowState == WindowState.Minimized)
             {
@@ -286,10 +297,52 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
                 ownedWindow.Close();
             }
             Hide();
+            ReleaseShell();
         }
 
         AppManager.Instance.ShowInTaskbar = bl;
     }
+
+    /// <summary>
+    /// The window is only a view: closing/minimising to the tray keeps the core and the tunnel running, so the
+    /// whole visual tree (pages, timers, Skia surfaces) is dropped and rebuilt when the window is opened again.
+    /// That is what keeps a background VPN at a fraction of the memory of an open window.
+    /// </summary>
+    private void ReleaseShell()
+    {
+        if (host.Content is not SatraShell shell) return;
+        try { _lastPage = shell.CurrentPage; } catch { }
+        try { host.Content = null; } catch { }
+        try { shell.Dispose(); } catch (Exception ex) { Logging.SaveLog("release ui", ex); }
+        try { SatraState.Save(); } catch { }
+        TrimMemory();
+    }
+
+    private void EnsureShell()
+    {
+        if (host.Content != null || ViewModel == null || !_booted) return;
+        try { host.Content = new SatraShell(this, _lastPage); }
+        catch (Exception ex) { Logging.SaveLog("build ui", ex); }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+    private static void TrimMemory() => Dispatcher.UIThread.Post(() =>
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            if (OperatingSystem.IsWindows())
+            {
+                using var p = System.Diagnostics.Process.GetCurrentProcess();
+                SetProcessWorkingSetSize(p.Handle, new IntPtr(-1), new IntPtr(-1));
+            }
+        }
+        catch (Exception ex) { Logging.SaveLog("trim memory", ex); }
+    }, DispatcherPriority.Background);
 
     protected override void OnLoaded(object? sender, RoutedEventArgs e)
     {

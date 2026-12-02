@@ -233,13 +233,23 @@ public class SubsPage : IPage
 
     private readonly Dictionary<string, (ContentControl pill, ProfileItemModel p)> _pills = new();
     private bool _pillHooked;
+    private Action? _onPing;
     private void HookPills()
     {
         if (_pillHooked) return; _pillHooked = true;
-        PingEngine.I.Changed += () => Dispatcher.UIThread.Post(() =>
+        _onPing = () => Dispatcher.UIThread.Post(() =>
         {
             foreach (var (pill, p) in _pills.Values) pill.Content = ServersPage.PingPill(ServersPage.Delay(p), PingEngine.I.Get(p.IndexId).Status == PingStatus.Pending);
         });
+        PingEngine.I.Changed += _onPing;
+    }
+
+    public void Dispose()
+    {
+        if (_onPing != null) { try { PingEngine.I.Changed -= _onPing; } catch { } _onPing = null; }
+        _pillHooked = false;
+        _pills.Clear();
+        _rings.Clear();
     }
 
     private async Task BuildAsync(bool force = false)

@@ -56,8 +56,19 @@ public class ServersPage : IPage
         _root.Children.Add(_speedPanel);
         _root.Children.Add(_testBar);
 
-        SatraCore.I.Profiles.ProfileItems.CollectionChanged += (_, _) => Dispatcher.UIThread.Post(() => Rebuild(false));
-        PingEngine.I.Changed += () => Dispatcher.UIThread.Post(() => { SetTesting(PingEngine.I.Running); UpdatePingsInPlace(); });
+        _onColl = (_, _) => Dispatcher.UIThread.Post(() => Rebuild(false));
+        SatraCore.I.Profiles.ProfileItems.CollectionChanged += _onColl;
+        _onPing = () => Dispatcher.UIThread.Post(() => { SetTesting(PingEngine.I.Running); UpdatePingsInPlace(); });
+        PingEngine.I.Changed += _onPing;
+    }
+
+    public void Dispose()
+    {
+        if (_onColl != null) { try { SatraCore.I.Profiles.ProfileItems.CollectionChanged -= _onColl; } catch { } }
+        if (_onPing != null) { try { PingEngine.I.Changed -= _onPing; } catch { } }
+        _pulse?.Stop();
+        _pulse = null;
+        if (ReferenceEquals(Last, this)) Last = null;
     }
 
     private static Control Center(Control c)
@@ -237,6 +248,8 @@ public class ServersPage : IPage
 
     /// <summary>Inline (same page, no popup) download-only speed test with a live gauge; results sorted fastest first.</summary>
     public static ServersPage? Last;
+    private System.Collections.Specialized.NotifyCollectionChangedEventHandler? _onColl;
+    private Action? _onPing;
     public void DevCtx(int n) { if (_list.Children.Count > n && _list.Children[n] is Control c) c.ContextMenu?.Open(c); }
     public void DevSpeed(int n) => SpeedSheet(n < 0 ? SatraCore.I.Profiles.ProfileItems.Take(3).ToList() : [SatraCore.I.Profiles.ProfileItems[n]]);
     private void SpeedSheet(List<ProfileItemModel> list) => SpeedInline(_speedPanel, list, () => UpdatePingsInPlace());

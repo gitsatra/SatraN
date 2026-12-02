@@ -10,10 +10,14 @@ public interface IPage
 {
     Control View { get; }
     void Refresh();
+    /// <summary>Drops subscriptions/timers so a shell (and its pages) can be released while the window is hidden.</summary>
+    void Dispose() { }
 }
 
-/// <summary>Root of the SatraN UI: sidebar navigation, animated page host, toasts and sheets.</summary>
-public class SatraShell : Grid
+/// <summary>Root of the SatraN UI: sidebar navigation, animated page host, toasts and sheets.
+/// Pages are built on first visit and dropped (with their subscriptions) by <see cref="Dispose"/>, so the whole
+/// UI can be released while the window is hidden and the VPN keeps running in the tray.</summary>
+public class SatraShell : Grid, IDisposable
 {
     public static SatraShell I { get; private set; } = null!;
     private readonly ContentControl _host = new();
@@ -21,14 +25,21 @@ public class SatraShell : Grid
     private readonly StackPanel _nav = new() { Spacing = 4 };
     private readonly Border _connectGlow = new() { IsHitTestVisible = false, Opacity = 0 };
     private readonly Dictionary<string, IPage> _pages = [];
+    private readonly Dictionary<string, Func<IPage>> _factories = [];
     public IPage? Page(string key) => _pages.GetValueOrDefault(key);
+    public string CurrentPage => _current;
     private readonly Dictionary<string, Border> _navItems = [];
     private string _current = "";
     private readonly List<Action> _sheets = [];
+    private readonly Action _onCoreChanged;
+    private readonly Action<string> _onToast;
+    private bool _disposed;
     public Window Window { get; }
 
-    public SatraShell(Window window)
+    public SatraShell(Window window, string start = "home")
     {
+        _onCoreChanged = () => Dispatcher.UIThread.Post(OnCoreChanged);
+        _onToast = m => Dispatcher.UIThread.Post(() => Toast(m));
         I = this;
         Logos.Clear();
         Window = window;
@@ -67,19 +78,36 @@ public class SatraShell : Grid
         Grid.SetColumn(content, 1);
         Children.Add(content);
 
-        AddNav("home", "◉", new HomePage());
-        AddNav("servers", "≡", new ServersPage());
-        AddNav("subs", "▣", new SubsPage());
-        AddNav("usage", "▥", new UsagePage());
-        AddNav("security", "🔒", new SecurityPage());
-        AddNav("logs", "☰", new LogsPage());
-        AddNav("settings", "⚙\uFE0E", new SettingsPage());
-        Go("home");
+        AddNav("home", "◉", () => new HomePage());
+        AddNav("servers", "≡", () => new ServersPage());
+        AddNav("subs", "▣", () => new SubsPage());
+        AddNav("usage", "▥", () => new UsagePage());
+        AddNav("security", "🔒", () => new SecurityPage());
+        AddNav("logs", "☰", () => new LogsPage());
+        AddNav("settings", "⚙\uFE0E", () => new SettingsPage());
+        Go(start);
 
-        SatraCore.I.Changed += () => Dispatcher.UIThread.Post(OnCoreChanged);
-        SatraCore.I.Toast += m => Dispatcher.UIThread.Post(() => Toast(m));
+        SatraCore.I.Changed += _onCoreChanged;
+        SatraCore.I.Toast += _onToast;
         WireInteractions();
         OnCoreChanged();
+    }
+
+    /// <summary>Releases subscriptions and page visual trees. The window must drop its content reference too.</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { SatraCore.I.Changed -= _onCoreChanged; } catch { }
+        try { SatraCore.I.Toast -= _onToast; } catch { }
+        foreach (var close in _sheets.ToList()) { try { close(); } catch { } }
+        _sheets.Clear();
+        foreach (var p in _pages.Values) { try { p.Dispose(); } catch (Exception ex) { Logging.SaveLog("shell dispose", ex); } }
+        _pages.Clear();
+        _host.Content = null;
+        _overlay.Children.Clear();
+        Logos.Clear();
+        if (ReferenceEquals(I, this)) I = null!;
     }
 
     /// <summary>
@@ -128,31 +156,36 @@ public class SatraShell : Grid
             Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative), GradientStops = { new GradientStop(Color.Parse("#1E1E21"), 0), new GradientStop(Color.Parse("#121214"), 1) } },
             Child = new Viewbox { Child = canvas },
         };
-        PaintLogo(b, SatraCore.I?.Phase == ConnPhase.On);
+        PaintLogo(b, SatraCore.I?.Phase == ConnPhase.On, SatraState.I.Mode == ServiceLib.Satra.ConnModes.Tun);
         Logos.Add(b);
         return b;
     }
 
-    private static void PaintLogo(Border b, bool on)
+    /// <summary>Orange when off; green when the whole device is tunnelled; purple for ports/system proxy.</summary>
+    private static void PaintLogo(Border b, bool on, bool tun)
     {
         if (b.Child is not Viewbox { Child: Canvas { Children: [Avalonia.Controls.Shapes.Path p] } }) return;
+        var (from, to) = !on ? ("#FF9A1A", "#FF4D00") : tun ? ("#4ADE80", "#16A34A") : ("#A855F7", "#7C3AED");
         p.Fill = new LinearGradientBrush
         {
             StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-            GradientStops = { new GradientStop(Color.Parse(on ? "#4ADE80" : "#FF9A1A"), 0), new GradientStop(Color.Parse(on ? "#16A34A" : "#FF4D00"), 1) },
+            GradientStops = { new GradientStop(Color.Parse(from), 0), new GradientStop(Color.Parse(to), 1) },
         };
     }
 
     private void OnCoreChanged()
     {
+        if (_disposed) return;
         _connectGlow.Opacity = SatraCore.I.Phase == ConnPhase.On ? 1 : 0;
-        foreach (var l in Logos) PaintLogo(l, SatraCore.I.Phase == ConnPhase.On);
+        var on = SatraCore.I.Phase == ConnPhase.On;
+        var tun = SatraState.I.Mode == ServiceLib.Satra.ConnModes.Tun;
+        foreach (var l in Logos) PaintLogo(l, on, tun);
         if (_pages.TryGetValue(_current, out var p)) p.Refresh();
     }
 
-    private void AddNav(string key, string glyph, IPage page)
+    private void AddNav(string key, string glyph, Func<IPage> factory)
     {
-        _pages[key] = page;
+        _factories[key] = factory;
         var label = Ui.T(L.S(key), 14.5, FontWeight.Medium, P.Text2);
         var ic = Icons.Make(glyph, 18, P.Text3);
         ic.Width = 18; ic.Margin = new Thickness(2, 0);
@@ -167,6 +200,8 @@ public class SatraShell : Grid
 
     public void Go(string key)
     {
+        if (_disposed) return;
+        if (!_factories.ContainsKey(key)) key = "home";
         foreach (var close in _sheets.ToList()) close(); // never leave a sheet over another page
         foreach (var (k, b) in _navItems)
         {
@@ -178,7 +213,12 @@ public class SatraShell : Grid
             ((TextBlock)sp.Children[1]).FontWeight = on ? FontWeight.SemiBold : FontWeight.Medium;
         }
         _current = key;
-        var page = _pages[key];
+        // pages are built on first visit: startup (and every reopen) only pays for what is shown
+        if (!_pages.TryGetValue(key, out var page))
+        {
+            page = _factories[key]();
+            _pages[key] = page;
+        }
         page.Refresh();
         _host.Content = Ui.Enter(page.View);
     }
@@ -186,6 +226,7 @@ public class SatraShell : Grid
     /// <summary>Toast with an action button (e.g. Undo).</summary>
     public void Toast(string msg, string action, Action onAction, double secs = 5)
     {
+        if (_disposed) return;
         Border? t = null;
         var btn = Ui.Btn(action, Ui.Kind.Tinted, () => { onAction(); if (t != null) _overlay.Children.Remove(t); }, size: 12.5);
         t = new Border
@@ -201,6 +242,7 @@ public class SatraShell : Grid
 
     public void Toast(string msg)
     {
+        if (_disposed) return;
         var t = new Border
         {
             Background = P.B(P.Raised), CornerRadius = Ui.RPill, Padding = new Thickness(18, 10),
@@ -214,6 +256,7 @@ public class SatraShell : Grid
     /// <summary>Modal sheet with a scrim; returns a close action.</summary>
     public Action Sheet(string title, Control body, double width = 560)
     {
+        if (_disposed) return () => { };
         var scrim = new Border { Background = P.B(Colors.Black, 0.55) };
         var panel = new Border
         {

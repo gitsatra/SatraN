@@ -95,6 +95,11 @@ public class SecurityPage : IPage
     private Control? _torHdr;
     private ScrollViewer? _sv;
 
+    public void Dispose()
+    {
+        if (ReferenceEquals(Last, this)) Last = null;
+    }
+
     public void Refresh()
     {
         PaintHeader();

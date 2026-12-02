@@ -104,6 +104,10 @@ public class HomePage : IPage
     private void Refit() { if (_host != null) Dispatcher.UIThread.Post(() => Fit(_host.Bounds.Size, force: true), DispatcherPriority.Background); }
 
     public static HomePage? Last;
+    private Action<double, double>? _onSpeed;
+    private Action? _onTick, _onPing;
+    private EventHandler<KeyEventArgs>? _keyHandler;
+    private TopLevel? _keyTop;
     /// QA: layout facts for the "no scroll / no jump" checks.
     public string DevFacts() => $"density={_density} root={_root.DesiredSize.Height:0}/{_host?.Bounds.Height:0} rebuilds={PickRebuilds} rows=[{string.Join(" | ", _slots.Select(x => $"{x.Item?.Remarks}@{x.View.Bounds.Y:0}"))}]";
     // ── v1.9 Home: one hero card (state + desktop toggle + exit), then Connection, Mode, and Server | Usage ──
@@ -201,19 +205,37 @@ public class HomePage : IPage
             if (TopLevel.GetTopLevel(_root) is { } tl && !_keysHooked)
             {
                 _keysHooked = true;
-                tl.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+                _keyTop = tl;
+                _keyHandler = (_, e) =>
                 {
                     if (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Control) && _root.IsEffectivelyVisible) { e.Handled = true; _ = SatraCore.I.ToggleAsync(); }
-                }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+                };
+                tl.AddHandler(InputElement.KeyDownEvent, _keyHandler, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             }
         };
 
         bool Shown() => _root.IsEffectivelyVisible && _root.IsAttachedToVisualTree() && SatraShell.I.Window is { IsVisible: true, WindowState: not WindowState.Minimized };
-        SatraCore.I.Speed += (_, _) => Dispatcher.UIThread.Post(() => { if (Shown()) UpdateSpeed(); });
+        _onSpeed = (_, _) => Dispatcher.UIThread.Post(() => { if (Shown()) UpdateSpeed(); });
+        SatraCore.I.Speed += _onSpeed;
         _root.AttachedToVisualTree += (_, _) => UpdateSpeed();
-        SatraCore.I.Ticked += () => Dispatcher.UIThread.Post(() => { if (!Shown()) return; PaintHeroSub(); });
+        _onTick = () => Dispatcher.UIThread.Post(() => { if (!Shown()) return; PaintHeroSub(); });
+        SatraCore.I.Ticked += _onTick;
         // pings only touch the numbers in place: no card rebuild, no reorder while a ping run is in flight
-        PingEngine.I.Changed += () => Dispatcher.UIThread.Post(() => { UpdateHomePing(); if (Shown()) UpdatePicks(); });
+        _onPing = () => Dispatcher.UIThread.Post(() => { UpdateHomePing(); if (Shown()) UpdatePicks(); });
+        PingEngine.I.Changed += _onPing;
+    }
+
+    /// <summary>Drops every static/window subscription so the page (and its visual tree) can be collected.</summary>
+    public void Dispose()
+    {
+        try { AutoUpdater.Changed -= PaintUpdate; } catch { }
+        if (_onSpeed != null) { try { SatraCore.I.Speed -= _onSpeed; } catch { } }
+        if (_onTick != null) { try { SatraCore.I.Ticked -= _onTick; } catch { } }
+        if (_onPing != null) { try { PingEngine.I.Changed -= _onPing; } catch { } }
+        if (_keyTop != null && _keyHandler != null) { try { _keyTop.RemoveHandler(InputElement.KeyDownEvent, _keyHandler); } catch { } }
+        _keyTop = null;
+        _keyHandler = null;
+        if (ReferenceEquals(Last, this)) Last = null;
     }
     private bool _keysHooked;
 

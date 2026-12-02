@@ -276,6 +276,8 @@ public class UsagePage : IPage
         _root.DetachedFromVisualTree += (_, _) => _liveTimer.Stop();
     }
 
+    public void Dispose() => _liveTimer.Stop();
+
     /// Switch the history list in place: keep the card's height while the new rows come in (no jump), soft fade.
     private void SwapTop()
     {
